@@ -904,9 +904,6 @@ fn render_settings(
                 if toggle_row(ui, "Спокойный цвет от обложки", &mut st.cfg.dynamic_bg, pal) {
                     act.config_changed = true;
                 }
-                if toggle_row(ui, "Волна на всех темах", &mut st.cfg.waveform_enabled, pal) {
-                    act.config_changed = true;
-                }
                 if toggle_row(ui, "Бейдж формата и битрейта", &mut st.cfg.show_tech_badge, pal) {
                     act.config_changed = true;
                 }

@@ -253,98 +253,96 @@ pub fn palette_for(
 }
 
 pub fn spotify_palette(stats: Option<CoverStats>) -> SkinPalette {
-    let bg = rgb(0x101010);
-    let tint = match stats {
-        None => rgb(0x1C241E),
-        Some(s) if s.neutral => with_lum(s.dom, 0.032, 0.12),
-        Some(s) => with_lum(s.dom, 0.042, 0.55),
+    let bg = rgb(0x121212);
+    let card = match stats {
+        None => rgb(0x2F4035),
+        Some(s) if s.neutral => with_lum(s.dom, 0.055, 0.14),
+        Some(s) => with_lum(s.dom, 0.065, 0.72),
     };
-    let surface = mix(bg, tint, 0.60);
-    let accent = rgb(0x1DB954);
+    let accent = rgb(0x1ED760);
     SkinPalette {
         bg,
-        bg_top: mix(tint, bg, 0.25),
+        bg_top: mix(card, bg, 0.25),
         bg_bottom: bg,
-        surface,
-        card: mix(surface, Color32::WHITE, 0.045),
-        stroke: mix(surface, Color32::WHITE, 0.08),
-        text: rgb(0xF2F2F2),
-        text_2: rgb(0x9A9A9A),
-        icon: rgb(0xEFEFEF),
-        icon_dim: rgb(0x9A9A9A),
+        surface: rgb(0x1E1E1E),
+        card,
+        stroke: rgb(0x2E2E2E),
+        text: rgb(0xFFFFFF),
+        text_2: rgb(0xB3B3B3),
+        icon: rgb(0xFFFFFF),
+        icon_dim: rgb(0xB3B3B3),
         accent,
-        on_accent: rgb(0x0E0E0E),
-        fill: rgb(0xF0F0F0),
-        track: rgb(0x363636),
+        on_accent: rgb(0x000000),
+        fill: rgb(0xFFFFFF),
+        track: rgb(0x4D4D4D),
         thumb: Color32::WHITE,
-        play_bg: rgb(0xF4F4F4),
-        play_icon: rgb(0x101010),
-        pill: rgb(0x232323),
-        pill_on: rgb(0x2F2F2F),
-        placeholder: rgb(0x1F1F1F),
-        placeholder_icon: rgb(0x6E6E6E),
+        play_bg: Color32::WHITE,
+        play_icon: Color32::BLACK,
+        pill: rgb(0x242424),
+        pill_on: rgb(0x333333),
+        placeholder: rgb(0x282828),
+        placeholder_icon: rgb(0x7F7F7F),
         dark: true,
     }
 }
 
 pub fn yandex_palette(stats: Option<CoverStats>, dark: bool) -> SkinPalette {
     if dark {
-        let base = stats
-            .map(|s| scale_rgb(s.avg, 0.30))
-            .unwrap_or(rgb(0x151513));
-        let bg = mix(rgb(0x101010), base, 0.72);
-        let surface = mix(bg, Color32::WHITE, 0.038);
-        let accent = rgb(0xE8C23A);
+        let bg = stats
+            .map(|s| scale_rgb(s.avg, 0.45))
+            .unwrap_or(rgb(0x1C1B18));
+        let surface = mix(bg, Color32::WHITE, 0.065);
+        let accent = rgb(0xF5D938);
         SkinPalette {
             bg,
-            bg_top: mix(base, Color32::WHITE, 0.05),
-            bg_bottom: bg,
+            bg_top: bg,
+            bg_bottom: scale_rgb(bg, 0.85),
             surface,
-            card: mix(surface, Color32::WHITE, 0.045),
-            stroke: mix(surface, Color32::WHITE, 0.08),
-            text: rgb(0xF0EFEA),
-            text_2: rgb(0x96958D),
-            icon: rgb(0xECEBE5),
-            icon_dim: rgb(0x96958D),
+            card: mix(bg, Color32::WHITE, 0.08),
+            stroke: mix(bg, Color32::WHITE, 0.10),
+            text: rgb(0xF2F2F0),
+            text_2: rgb(0x9A9990),
+            icon: rgb(0xECECE8),
+            icon_dim: rgb(0x9A9990),
             accent,
-            on_accent: rgb(0x141412),
-            fill: accent,
-            track: mix(surface, Color32::WHITE, 0.14),
-            thumb: rgb(0xF7F6F2),
+            on_accent: Color32::BLACK,
+            fill: Color32::WHITE,
+            track: mix(bg, Color32::WHITE, 0.18),
+            thumb: Color32::WHITE,
             play_bg: accent,
-            play_icon: rgb(0x141412),
-            pill: mix(surface, Color32::WHITE, 0.06),
-            pill_on: mix(surface, Color32::WHITE, 0.11),
-            placeholder: mix(surface, Color32::WHITE, 0.06),
-            placeholder_icon: rgb(0x78766E),
+            play_icon: Color32::BLACK,
+            pill: mix(bg, Color32::WHITE, 0.09),
+            pill_on: mix(bg, Color32::WHITE, 0.18),
+            placeholder: mix(bg, Color32::WHITE, 0.08),
+            placeholder_icon: rgb(0x7F7E76),
             dark: true,
         }
     } else {
-        let base = stats.map(|s| s.avg).unwrap_or(rgb(0xE4E2DC));
-        let bg = mix(base, rgb(0xF4F3EF), 0.86);
+        let base = stats.map(|s| s.avg).unwrap_or(rgb(0xE6E4DE));
+        let bg = mix(base, rgb(0xF6F5F0), 0.84);
         let surface = mix(bg, Color32::WHITE, 0.45);
-        let accent = rgb(0xC9A010);
+        let accent = rgb(0xD4A800);
         SkinPalette {
             bg,
-            bg_top: mix(base, rgb(0xF4F3EF), 0.78),
+            bg_top: bg,
             bg_bottom: bg,
             surface,
-            card: mix(bg, Color32::BLACK, 0.035),
+            card: mix(bg, Color32::BLACK, 0.04),
             stroke: mix(bg, Color32::BLACK, 0.08),
-            text: rgb(0x1A1A18),
+            text: rgb(0x181816),
             text_2: rgb(0x6E6D67),
-            icon: rgb(0x242420),
+            icon: rgb(0x22221E),
             icon_dim: rgb(0x6E6D67),
             accent,
-            on_accent: rgb(0x181816),
-            fill: rgb(0x242420),
+            on_accent: Color32::BLACK,
+            fill: Color32::BLACK,
             track: mix(bg, Color32::BLACK, 0.14),
-            thumb: rgb(0x1A1A18),
-            play_bg: rgb(0xF0C628),
-            play_icon: rgb(0x181816),
-            pill: mix(bg, Color32::BLACK, 0.055),
-            pill_on: mix(bg, Color32::BLACK, 0.10),
-            placeholder: mix(bg, Color32::BLACK, 0.06),
+            thumb: Color32::BLACK,
+            play_bg: rgb(0xFFDD00),
+            play_icon: Color32::BLACK,
+            pill: mix(bg, Color32::BLACK, 0.06),
+            pill_on: mix(bg, Color32::BLACK, 0.12),
+            placeholder: mix(bg, Color32::BLACK, 0.07),
             placeholder_icon: rgb(0x78766E),
             dark: false,
         }

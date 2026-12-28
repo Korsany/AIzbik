@@ -229,18 +229,14 @@ fn render_spotify(ui: &mut Ui, pal: &SkinPalette, st: &PlayerViewState<'_>) -> P
         act.cycle_repeat = true;
     }
 
-    // Seekbar + timestamps
+    // Seekbar + timestamps (authentic Spotify line seekbar)
     let (dur, prog) = track_dur_prog(st);
     let sy = full.bottom() - 210.0;
     let seek_w = cw - 48.0;
     let mut sb_ui = ui.new_child(
         egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(pos2(cl + 24.0, sy - 12.0), vec2(seek_w, 24.0))),
     );
-    if st.waveform_enabled {
-        if let Some(f) = waveform_seekbar(&mut sb_ui, seek_w, 28.0, st.waveform, prog, dur, pal, st.live_level) {
-            act.seek_frac = Some(f);
-        }
-    } else if let Some(f) = seekbar(&mut sb_ui, seek_w, prog, dur, pal) {
+    if let Some(f) = seekbar(&mut sb_ui, seek_w, prog, dur, pal) {
         act.seek_frac = Some(f);
     }
     ui.painter().text(
@@ -349,43 +345,85 @@ fn render_yandex(ui: &mut Ui, pal: &SkinPalette, st: &PlayerViewState<'_>) -> Pl
         act.open_view = Some(AppView::Queue);
     }
 
-    // Bottom signature Vibe card
+    // Bottom signature Vibe card with exact cubic swoosh waves from player_skins.plugin
     let vibe_rect = egui::Rect::from_min_size(
-        pos2(cl + 24.0, full.bottom() - 68.0),
-        vec2(cw - 48.0, 50.0),
+        pos2(cl + 24.0, full.bottom() - 78.0),
+        vec2(cw - 48.0, 52.0),
     );
     let vibe_resp = ui.interact(vibe_rect, ui.id().with("ya_vibe"), Sense::click());
     if vibe_resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
-    ui.painter().rect_filled(
+    let vibe_bg = if vibe_resp.hovered() { pal.pill_on } else { pal.card };
+    ui.painter()
+        .rect_filled(vibe_rect, CornerRadius::same(16), vibe_bg);
+    ui.painter().rect_stroke(
         vibe_rect,
-        CornerRadius::same(14),
-        if vibe_resp.hovered() { pal.pill_on } else { pal.pill },
+        CornerRadius::same(16),
+        Stroke::new(1.0, pal.stroke),
+        StrokeKind::Inside,
     );
+    // Exact swoosh cubic wave curves clipped to vibe_rect
+    let vp = ui.painter().with_clip_rect(vibe_rect);
+    let vw = vibe_rect.width();
+    let vh = vibe_rect.height();
+    let vl = vibe_rect.left();
+    let vt = vibe_rect.top();
+    let curves: [(f32, f32, f32, f32, f32, f32, f32, f32, f32, f32); 4] = [
+        (-0.02, 0.95, 0.10, 0.10, 0.20, 1.10, 0.34, 0.45, 1.6, 0.34),
+        (0.00, 0.62, 0.12, 0.30, 0.22, 0.95, 0.30, 0.70, 1.0, 0.16),
+        (0.66, 0.88, 0.78, 0.20, 0.88, 0.95, 1.02, 0.30, 1.6, 0.34),
+        (0.72, 0.62, 0.82, 0.38, 0.92, 0.80, 1.02, 0.55, 1.0, 0.16),
+    ];
+    let swoosh_col = if pal.dark { Color32::WHITE } else { Color32::BLACK };
+    for (x0, y0, c1x, c1y, c2x, c2y, x1, y1, sw, al) in curves {
+        let mut pts = Vec::with_capacity(20);
+        let p0 = pos2(vl + x0 * vw, vt + y0 * vh);
+        let p1 = pos2(vl + c1x * vw, vt + c1y * vh);
+        let p2 = pos2(vl + c2x * vw, vt + c2y * vh);
+        let p3 = pos2(vl + x1 * vw, vt + y1 * vh);
+        for i in 0..=18 {
+            let t = i as f32 / 18.0;
+            let u = 1.0 - t;
+            let x = u * u * u * p0.x + 3.0 * u * u * t * p1.x + 3.0 * u * t * t * p2.x + t * t * t * p3.x;
+            let y = u * u * u * p0.y + 3.0 * u * u * t * p1.y + 3.0 * u * t * t * p2.y + t * t * t * p3.y;
+            pts.push(pos2(x, y));
+        }
+        vp.add(Shape::line(pts, Stroke::new(sw, mix(vibe_bg, swoosh_col, al))));
+    }
     ui.painter().text(
-        pos2(vibe_rect.left() + 18.0, vibe_rect.center().y - 8.0),
-        Align2::LEFT_CENTER,
-        "Плейлисты и медиатека",
-        font_med(13.0),
+        vibe_rect.center() + vec2(0.0, -7.0),
+        Align2::CENTER_CENTER,
+        "Моя волна · Плейлисты",
+        font_bold(13.5),
         pal.text,
     );
     ui.painter().text(
-        pos2(vibe_rect.left() + 18.0, vibe_rect.center().y + 9.0),
-        Align2::LEFT_CENTER,
-        "Открыть подборки и поиск",
+        vibe_rect.center() + vec2(0.0, 10.0),
+        Align2::CENTER_CENTER,
+        "Открыть подборки и треки",
         font_reg(11.0),
         pal.text_2,
     );
-    draw_icon(ui.painter(), pos2(vibe_rect.right() - 22.0, vibe_rect.center().y), 16.0, IconKind::Search, pal.text_2);
     if vibe_resp.clicked() {
         act.open_view = Some(AppView::Playlists);
     }
 
-    // Signature 3 pill buttons (72x48): repeat | lyrics_y | search
-    let pills_y = full.bottom() - 122.0;
-    let pill_w = ((cw - 88.0) / 3.0).clamp(68.0, 96.0);
-    let pill_h = 46.0;
+    // Bottom peek strip edge (signature Yandex stacked cards hint)
+    let peek_rect = egui::Rect::from_min_size(
+        pos2(cl + 24.0, full.bottom() - 14.0),
+        vec2(cw - 48.0, 20.0),
+    );
+    ui.painter().rect_filled(
+        peek_rect,
+        CornerRadius::same(12),
+        mix(pal.bg, if pal.dark { Color32::WHITE } else { Color32::BLACK }, 0.045),
+    );
+
+    // Signature 3 capsule pill buttons (72x48): repeat | lyrics_y | search
+    let pills_y = full.bottom() - 134.0;
+    let pill_w = ((cw - 84.0) / 3.0).clamp(72.0, 104.0);
+    let pill_h = 48.0;
     let pill_xs = [cl + 28.0 + pill_w * 0.5, mid, cl + cw - 28.0 - pill_w * 0.5];
     let rep_on = !matches!(st.repeat, RepeatMode::Off);
     let pill_defs = [
@@ -409,11 +447,11 @@ fn render_yandex(ui: &mut Ui, pal: &SkinPalette, st: &PlayerViewState<'_>) -> Pl
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
         let bg = if active || resp.hovered() { pal.pill_on } else { pal.pill };
-        ui.painter().rect_filled(r, CornerRadius::same(23), bg);
+        ui.painter().rect_filled(r, CornerRadius::same(24), bg);
         draw_icon(
             ui.painter(),
             r.center(),
-            20.0,
+            21.0,
             icon,
             if active { pal.text } else { pal.icon_dim },
         );
@@ -427,7 +465,7 @@ fn render_yandex(ui: &mut Ui, pal: &SkinPalette, st: &PlayerViewState<'_>) -> Pl
     }
 
     // Transport row: heart_off | prev | YELLOW PLAY (64) | next | heart
-    let tr_y = full.bottom() - 208.0;
+    let tr_y = full.bottom() - 220.0;
     let mut dis_ui = ui.new_child(
         egui::UiBuilder::new().max_rect(egui::Rect::from_center_size(pos2(cl + 44.0, tr_y), vec2(44.0, 44.0))),
     );
@@ -471,18 +509,14 @@ fn render_yandex(ui: &mut Ui, pal: &SkinPalette, st: &PlayerViewState<'_>) -> Pl
         act.toggle_favorite = true;
     }
 
-    // Thin seekbar + timestamps
+    // Thin authentic Yandex seekbar + timestamps
     let (dur, prog) = track_dur_prog(st);
-    let sy = full.bottom() - 270.0;
+    let sy = full.bottom() - 282.0;
     let seek_w = cw - 56.0;
     let mut sb_ui = ui.new_child(
         egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(pos2(cl + 28.0, sy - 12.0), vec2(seek_w, 24.0))),
     );
-    if st.waveform_enabled {
-        if let Some(f) = waveform_seekbar(&mut sb_ui, seek_w, 28.0, st.waveform, prog, dur, pal, st.live_level) {
-            act.seek_frac = Some(f);
-        }
-    } else if let Some(f) = seekbar(&mut sb_ui, seek_w, prog, dur, pal) {
+    if let Some(f) = seekbar(&mut sb_ui, seek_w, prog, dur, pal) {
         act.seek_frac = Some(f);
     }
     ui.painter().text(
@@ -500,11 +534,29 @@ fn render_yandex(ui: &mut Ui, pal: &SkinPalette, st: &PlayerViewState<'_>) -> Pl
         pal.text_2,
     );
 
-    // Signature Yandex title row: circular 52x52 cover avatar + title/artist + more_v
-    let row_y = full.bottom() - 322.0;
-    let av_rect = egui::Rect::from_center_size(pos2(cl + 54.0, row_y), Vec2::splat(48.0));
-    let mut av_ui = ui.new_child(egui::UiBuilder::new().max_rect(av_rect));
-    draw_cover(&mut av_ui, 48.0, 24, st.cover, pal, 0.0, None);
+    // Signature Yandex title row: circular 50x50 artist avatar + title/artist + more_v
+    let row_y = full.bottom() - 334.0;
+    let av_center = pos2(cl + 54.0, row_y);
+    if let Some(tex) = st.cover {
+        let av_rect = egui::Rect::from_center_size(av_center, Vec2::splat(48.0));
+        egui::Image::from_texture((tex.id(), av_rect.size()))
+            .corner_radius(CornerRadius::same(24))
+            .paint_at(ui, av_rect);
+    } else {
+        ui.painter().circle_filled(av_center, 24.0, pal.pill_on);
+        ui.painter().circle_stroke(av_center, 24.0, Stroke::new(1.0, pal.stroke));
+        let initial = st
+            .track
+            .and_then(|t| t.display_artist().chars().next())
+            .unwrap_or('♪');
+        ui.painter().text(
+            av_center,
+            Align2::CENTER_CENTER,
+            initial.to_uppercase().to_string(),
+            font_bold(18.0),
+            pal.text_2,
+        );
+    }
 
     let (title, artist) = track_texts(st);
     let tx = cl + 90.0;

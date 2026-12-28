@@ -336,7 +336,7 @@ impl Default for AppConfig {
             last_track: None,
             last_position_sec: 0.0,
             dynamic_bg: true,
-            waveform_enabled: true,
+            waveform_enabled: false,
             show_tech_badge: true,
         }
     }

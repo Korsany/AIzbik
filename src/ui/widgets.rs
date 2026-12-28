@@ -840,7 +840,7 @@ pub fn seekbar(
     }
     .clamp(0.0, 1.0);
 
-    let track_h = 3.5 + hot_t * 2.0;
+    let track_h = 2.8 + hot_t * 2.0;
     let cy = rect.center().y;
     let track_rect = Rect::from_min_max(
         pos2(rect.left(), cy - track_h * 0.5),
@@ -856,10 +856,9 @@ pub fn seekbar(
         pal.fill,
     );
 
-    if hot_t > 0.05 {
-        ui.painter()
-            .circle_filled(pos2(fill_x, cy), 6.5 * hot_t, pal.thumb);
-    }
+    let thumb_r = 5.2 + hot_t * 1.8;
+    ui.painter()
+        .circle_filled(pos2(fill_x, cy), thumb_r, pal.thumb);
 
     if hovered
         && duration_sec > 0.0
