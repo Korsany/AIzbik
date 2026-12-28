@@ -255,20 +255,20 @@ pub fn palette_for(
 
 /// Matte monochrome dark theme from Alisound / bypass-tunnel.
 pub fn mono_palette() -> SkinPalette {
-    let bg = rgb(0x121212);
-    let surface = rgb(0x1E1E1E);
-    let card = rgb(0x272727);
+    let bg = rgb(0x101010);
+    let surface = rgb(0x191919);
+    let card = rgb(0x212121);
     let accent = rgb(0xE2E2E2);
-    let ink = rgb(0x121212);
-    let text = rgb(0xF2F2F2);
-    let text_2 = rgb(0x8F8F8F);
+    let ink = rgb(0x101010);
+    let text = rgb(0xF0F0F0);
+    let text_2 = rgb(0x8A8A8A);
     SkinPalette {
         bg,
-        bg_top: rgb(0x1A1A1A),
+        bg_top: surface,
         bg_bottom: bg,
         surface,
         card,
-        stroke: with_alpha(Color32::WHITE, 0.08),
+        stroke: rgb(0x272727),
         text,
         text_2,
         icon: text,
@@ -276,13 +276,13 @@ pub fn mono_palette() -> SkinPalette {
         accent,
         on_accent: ink,
         fill: accent,
-        track: with_alpha(Color32::WHITE, 0.16),
+        track: rgb(0x323232),
         thumb: Color32::WHITE,
         play_bg: accent,
         play_icon: ink,
-        pill: rgb(0x252525),
-        pill_on: rgb(0x333333),
-        placeholder: card,
+        pill: rgb(0x232323),
+        pill_on: rgb(0x2E2E2E),
+        placeholder: rgb(0x212121),
         placeholder_icon: text_2,
         dark: true,
     }

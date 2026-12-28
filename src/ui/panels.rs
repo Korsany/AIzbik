@@ -68,12 +68,15 @@ pub fn render_drawer(ui: &mut Ui, pal: &SkinPalette, st: &mut PanelState<'_>) ->
         ui.add_space(14.0);
         let tab_h = 36.0;
         let (bar_rect, _) = ui.allocate_exact_size(vec2(inner_w, tab_h), Sense::hover());
-        ui.painter()
-            .rect_filled(bar_rect, CornerRadius::same(18), with_alpha(pal.text, 0.05));
+        ui.painter().rect_filled(
+            bar_rect,
+            CornerRadius::same(18),
+            mix(pal.bg, pal.surface, 0.45),
+        );
         ui.painter().rect_stroke(
             bar_rect,
             CornerRadius::same(18),
-            Stroke::new(1.0, pal.stroke),
+            Stroke::new(1.0, mix(pal.surface, pal.text, 0.08)),
             StrokeKind::Inside,
         );
 
@@ -93,11 +96,7 @@ pub fn render_drawer(ui: &mut Ui, pal: &SkinPalette, st: &mut PanelState<'_>) ->
         ui.painter().rect_filled(
             indicator,
             CornerRadius::same(15),
-            if pal.dark {
-                with_alpha(pal.text, 0.14)
-            } else {
-                with_alpha(pal.text, 0.10)
-            },
+            mix(pal.surface, pal.text, 0.10),
         );
 
         for (i, t) in DrawerTab::ALL.into_iter().enumerate() {
@@ -131,20 +130,28 @@ pub fn render_drawer(ui: &mut Ui, pal: &SkinPalette, st: &mut PanelState<'_>) ->
                 DrawerTab::Lyrics => IconKind::Lyrics,
                 DrawerTab::Settings => IconKind::Sliders,
             };
-            let show_text = cell_w >= 76.0;
+            let show_text = cell_w >= 82.0;
             if show_text {
+                let font = font_med(12.0);
+                let galley = ui
+                    .painter()
+                    .layout_no_wrap(label.to_string(), font.clone(), fg);
+                let icon_sz = 13.5;
+                let gap = 7.0;
+                let total_w = icon_sz + gap + galley.size().x;
+                let start_x = cell.center().x - total_w * 0.5;
                 draw_icon(
                     ui.painter(),
-                    pos2(cell.center().x - 24.0, cell.center().y),
-                    13.0,
+                    pos2(start_x + icon_sz * 0.5, cell.center().y),
+                    icon_sz,
                     icon,
                     fg,
                 );
                 ui.painter().text(
-                    pos2(cell.center().x + 8.0, cell.center().y),
-                    Align2::CENTER_CENTER,
+                    pos2(start_x + icon_sz + gap, cell.center().y),
+                    Align2::LEFT_CENTER,
                     label,
-                    font_med(12.0),
+                    font,
                     fg,
                 );
             } else {
@@ -171,49 +178,84 @@ pub fn render_drawer(ui: &mut Ui, pal: &SkinPalette, st: &mut PanelState<'_>) ->
     act
 }
 
-fn styled_search_box(
+fn styled_text_input(
     ui: &mut Ui,
-    query: &mut String,
+    text: &mut String,
     hint: &str,
     focus: bool,
     width: f32,
+    height: f32,
+    leading_search: bool,
     pal: &SkinPalette,
-) -> bool {
-    let mut cleared = false;
-    let h = 34.0;
-    let frame = egui::Frame::NONE
-        .fill(with_alpha(pal.text, 0.055))
-        .stroke(Stroke::new(1.0, pal.stroke))
-        .corner_radius(CornerRadius::same(12))
-        .inner_margin(egui::Margin::symmetric(10, 0));
+) -> (bool, bool) {
+    let (rect, _) = ui.allocate_exact_size(vec2(width.max(80.0), height), Sense::hover());
+    ui.painter().rect_filled(
+        rect,
+        CornerRadius::same(11),
+        mix(pal.surface, pal.text, 0.045),
+    );
+    ui.painter().rect_stroke(
+        rect,
+        CornerRadius::same(11),
+        Stroke::new(1.0, mix(pal.surface, pal.text, 0.08)),
+        StrokeKind::Inside,
+    );
 
-    frame.show(ui, |ui| {
-        ui.set_width((width - 20.0).max(80.0));
-        ui.set_min_height(h);
-        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-            let (ic_r, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
-            draw_icon(ui.painter(), ic_r.center(), 14.0, IconKind::Search, pal.text_2);
-            let te_w = (ui.available_width() - if query.is_empty() { 4.0 } else { 26.0 }).max(40.0);
-            let te = egui::TextEdit::singleline(query)
-                .frame(false)
-                .hint_text(RichText::new(hint).color(pal.text_2).font(font_reg(12.5)))
-                .font(font_reg(13.0))
-                .text_color(pal.text)
-                .desired_width(te_w);
-            let resp = ui.add(te);
-            if focus {
-                resp.request_focus();
-            }
-            if !query.is_empty()
-                && icon_button(ui, IconKind::Close, 20.0, 11.0, pal.icon_dim, pal.pill_on, "Очистить")
-                    .clicked()
-            {
-                query.clear();
-                cleared = true;
-            }
-        });
-    });
-    cleared
+    let mut left_pad = 12.0;
+    if leading_search {
+        draw_icon(
+            ui.painter(),
+            pos2(rect.left() + 18.0, rect.center().y),
+            14.0,
+            IconKind::Search,
+            pal.text_2,
+        );
+        left_pad = 34.0;
+    }
+
+    let show_clear = !text.is_empty() && leading_search;
+    let right_pad = if show_clear { 30.0 } else { 10.0 };
+    let inner_rect = egui::Rect::from_min_max(
+        pos2(rect.left() + left_pad, rect.top() + 4.0),
+        pos2(rect.right() - right_pad, rect.bottom() - 4.0),
+    );
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(inner_rect)
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+    let resp = child.add(
+        egui::TextEdit::singleline(text)
+            .frame(false)
+            .hint_text(RichText::new(hint).color(pal.text_2).font(font_reg(12.5)))
+            .font(font_reg(13.0))
+            .text_color(pal.text)
+            .desired_width(inner_rect.width()),
+    );
+    if focus {
+        resp.request_focus();
+    }
+    let submitted = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+
+    let mut cleared = false;
+    if show_clear {
+        let clr_rect = egui::Rect::from_center_size(
+            pos2(rect.right() - 16.0, rect.center().y),
+            vec2(22.0, 22.0),
+        );
+        let clr_resp = ui.interact(clr_rect, ui.id().with("search_clr"), Sense::click());
+        if clr_resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            ui.painter()
+                .circle_filled(clr_rect.center(), 10.0, pal.pill_on);
+        }
+        draw_icon(ui.painter(), clr_rect.center(), 10.0, IconKind::Close, pal.icon_dim);
+        if clr_resp.clicked() {
+            text.clear();
+            cleared = true;
+        }
+    }
+    (cleared, submitted)
 }
 
 fn render_library(
@@ -224,15 +266,17 @@ fn render_library(
 ) {
     // Search + actions
     let avail_w = ui.available_width();
-    styled_search_box(
+    styled_text_input(
         ui,
         st.search_query,
         "Поиск по треку, автору, альбому...",
         st.focus_search,
         avail_w,
+        36.0,
+        true,
         pal,
     );
-    ui.add_space(8.0);
+    ui.add_space(10.0);
 
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
@@ -377,7 +421,7 @@ fn render_library(
                 let bg = if is_cur {
                     with_alpha(pal.accent, if pal.dark { 0.14 } else { 0.16 })
                 } else {
-                    with_alpha(pal.text, 0.055 * hov_t)
+                    mix(pal.surface, pal.text, 0.055 * hov_t)
                 };
                 ui.painter().rect_filled(rect, CornerRadius::same(12), bg);
 
@@ -530,7 +574,7 @@ fn render_queue(ui: &mut Ui, pal: &SkinPalette, st: &PanelState<'_>, act: &mut P
                         if is_cur {
                             with_alpha(pal.accent, 0.14)
                         } else {
-                            with_alpha(pal.text, 0.055 * hov_t)
+                            mix(pal.surface, pal.text, 0.055 * hov_t)
                         },
                     );
                     ui.painter().text(
@@ -580,27 +624,16 @@ fn render_playlists(
 ) {
     ui.horizontal(|ui| {
         let w = (ui.available_width() - 96.0).max(120.0);
-        let frame = egui::Frame::NONE
-            .fill(with_alpha(pal.text, 0.055))
-            .stroke(Stroke::new(1.0, pal.stroke))
-            .corner_radius(CornerRadius::same(12))
-            .inner_margin(egui::Margin::symmetric(10, 0));
-        let mut submit = false;
-        frame.show(ui, |ui| {
-            ui.set_width((w - 20.0).max(60.0));
-            ui.set_min_height(32.0);
-            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                let resp = ui.add(
-                    egui::TextEdit::singleline(st.new_playlist_name)
-                        .frame(false)
-                        .hint_text(RichText::new("Название плейлиста...").color(pal.text_2))
-                        .font(font_reg(13.0))
-                        .text_color(pal.text)
-                        .desired_width(ui.available_width()),
-                );
-                submit = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            });
-        });
+        let (_, submit) = styled_text_input(
+            ui,
+            st.new_playlist_name,
+            "Название плейлиста...",
+            false,
+            w,
+            34.0,
+            false,
+            pal,
+        );
         if (pill_button(ui, "Создать", true, pal).clicked() || submit)
             && !st.new_playlist_name.trim().is_empty()
         {
@@ -708,7 +741,7 @@ fn render_playlists(
                         if is_cur {
                             with_alpha(pal.accent, 0.14)
                         } else {
-                            with_alpha(pal.text, 0.055 * hov_t)
+                            mix(pal.surface, pal.text, 0.055 * hov_t)
                         },
                     );
                     ui.painter().text(
@@ -1046,8 +1079,8 @@ fn render_settings(
 
 fn section_card(ui: &mut Ui, pal: &SkinPalette, title: &str, body: impl FnOnce(&mut Ui)) {
     egui::Frame::NONE
-        .fill(with_alpha(pal.text, 0.038))
-        .stroke(Stroke::new(1.0, pal.stroke))
+        .fill(mix(pal.surface, pal.text, 0.035))
+        .stroke(Stroke::new(1.0, mix(pal.surface, pal.text, 0.07)))
         .corner_radius(CornerRadius::same(16))
         .inner_margin(egui::Margin::same(14))
         .show(ui, |ui| {

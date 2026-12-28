@@ -953,12 +953,15 @@ impl eframe::App for AIzbikApp {
         let playing = self.audio.is_playing();
         let live_level = self.audio.level();
         let glow_color = match self.cfg.skin {
-            crate::model::SkinStyle::Mono => pal.text,
-            crate::model::SkinStyle::SoundCloud => pal.accent,
-            crate::model::SkinStyle::Spotify | crate::model::SkinStyle::Yandex => self
-                .cover_stats
-                .map(|s| s.dom)
-                .unwrap_or(pal.accent),
+            crate::model::SkinStyle::Mono => None,
+            crate::model::SkinStyle::SoundCloud => Some(pal.accent),
+            crate::model::SkinStyle::Spotify | crate::model::SkinStyle::Yandex => {
+                if self.cfg.dynamic_bg {
+                    self.cover_stats.map(|s| s.dom)
+                } else {
+                    None
+                }
+            }
         };
 
         let cur_lyric_idx = if self.lyrics.synced {
@@ -984,7 +987,7 @@ impl eframe::App for AIzbikApp {
                 if is_wide {
                     // Calm unified two-pane bento layout (zero window resizing!)
                     let inner = outer_rect.shrink(gutter);
-                    let player_w = (inner.width() * 0.44).clamp(330.0, 440.0);
+                    let player_w = (inner.width() * 0.38).clamp(350.0, 470.0);
                     let left_rect = egui::Rect::from_min_size(
                         inner.left_top(),
                         vec2(player_w, inner.height()),

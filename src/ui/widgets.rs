@@ -72,10 +72,7 @@ fn draw_polyline_round(painter: &Painter, pts: Vec<Pos2>, stroke: Stroke) {
     if pts.len() < 2 {
         return;
     }
-    let r = stroke.width * 0.5;
-    painter.add(Shape::line(pts.clone(), stroke));
-    painter.circle_filled(pts[0], r, stroke.color);
-    painter.circle_filled(*pts.last().unwrap(), r, stroke.color);
+    painter.add(Shape::line(pts, stroke));
 }
 
 pub fn draw_logo_wave(painter: &Painter, rect: Rect, color: Color32, level: f32, stroke_w: f32) {
@@ -83,7 +80,7 @@ pub fn draw_logo_wave(painter: &Painter, rect: Rect, color: Color32, level: f32,
     let h = rect.height();
     let ox = rect.left();
     let oy = rect.top();
-    let amp = 1.0 + level.clamp(0.0, 1.0) * 0.25;
+    let amp = 1.0 + level.clamp(0.0, 1.0) * 0.22;
     let map = |nx: f32, ny: f32| -> Pos2 {
         let dy = (ny - 54.0) * amp;
         pos2(ox + (nx / 108.0) * w, oy + ((54.0 + dy) / 108.0) * h)
@@ -97,10 +94,12 @@ pub fn draw_logo_wave(painter: &Painter, rect: Rect, color: Color32, level: f32,
         map(76.0, 54.0),
         map(94.0, 54.0),
     ];
+    let opaque = Color32::from_rgb(color.r(), color.g(), color.b());
+    let stroke = Stroke::new(stroke_w, opaque);
+    painter.add(Shape::line(pts.clone(), stroke));
     let r = stroke_w * 0.5;
-    painter.add(Shape::line(pts.clone(), Stroke::new(stroke_w, color)));
     for p in pts {
-        painter.circle_filled(p, r, color);
+        painter.circle_filled(p, r, opaque);
     }
 }
 
@@ -521,7 +520,7 @@ pub fn toggle_row(ui: &mut Ui, label: &str, value: &mut bool, pal: &SkinPalette)
     let sw_w = 38.0;
     let sw_h = 22.0;
     let sw_rect = Rect::from_center_size(pos2(rect.right() - sw_w * 0.5, rect.center().y), vec2(sw_w, sw_h));
-    let track_col = mix(with_alpha(pal.text, 0.16), pal.accent, t);
+    let track_col = mix(mix(pal.surface, pal.text, 0.14), pal.accent, t);
     ui.painter()
         .rect_filled(sw_rect, CornerRadius::same(11), track_col);
     let knob_x = sw_rect.left() + 11.0 + t * (sw_w - 22.0);
@@ -560,7 +559,7 @@ pub fn styled_slider(
     let th = if hovered || dragging { 5.0 } else { 4.0 };
     let track = Rect::from_min_max(pos2(rect.left(), cy - th * 0.5), pos2(rect.right(), cy + th * 0.5));
     ui.painter()
-        .rect_filled(track, CornerRadius::same(3), with_alpha(pal.text, 0.14));
+        .rect_filled(track, CornerRadius::same(3), pal.track);
     let fx = rect.left() + rect.width() * frac;
     ui.painter().rect_filled(
         Rect::from_min_max(track.left_top(), pos2(fx, track.bottom())),
@@ -601,13 +600,13 @@ pub fn eq_fader(ui: &mut Ui, width: f32, height: f32, value_db: &mut f32, pal: &
     // 0 dB tick
     ui.painter().line_segment(
         [pos2(cx - 8.0, zero_y), pos2(cx + 8.0, zero_y)],
-        Stroke::new(1.0, with_alpha(pal.text, 0.14)),
+        Stroke::new(1.0, mix(pal.surface, pal.text, 0.14)),
     );
     // Rail
     ui.painter().rect_filled(
         Rect::from_min_max(pos2(cx - 2.0, top_y), pos2(cx + 2.0, bot_y)),
         CornerRadius::same(2),
-        with_alpha(pal.text, 0.12),
+        pal.track,
     );
     // Active bar from 0 dB to knob
     let (y0, y1) = if knob_y < zero_y {
@@ -618,7 +617,7 @@ pub fn eq_fader(ui: &mut Ui, width: f32, height: f32, value_db: &mut f32, pal: &
     let bar_col = if enabled {
         pal.accent
     } else {
-        with_alpha(pal.text, 0.35)
+        mix(pal.surface, pal.text, 0.30)
     };
     ui.painter().rect_filled(
         Rect::from_min_max(pos2(cx - 2.5, y0), pos2(cx + 2.5, y1)),
@@ -637,23 +636,25 @@ pub fn draw_cover(
     texture: Option<&TextureHandle>,
     pal: &SkinPalette,
     level: f32,
-    glow_color: Color32,
+    glow_color: Option<Color32>,
 ) -> Rect {
     let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
 
-    // Ambient halo behind cover
-    paint_radial_glow(
-        ui.painter(),
-        rect.center() + vec2(0.0, 10.0),
-        size * 0.72,
-        glow_color,
-        if pal.dark { 0.24 } else { 0.14 },
-    );
-    // Contact shadow
+    // Only show ambient halo when a real accent/cover color is active
+    if let Some(gc) = glow_color {
+        paint_radial_glow(
+            ui.painter(),
+            rect.center() + vec2(0.0, 8.0),
+            size * 0.68,
+            gc,
+            if pal.dark { 0.16 } else { 0.10 },
+        );
+    }
+    // Crisp dark drop shadow
     ui.painter().rect_filled(
-        rect.translate(vec2(0.0, 10.0)).shrink(4.0),
+        rect.translate(vec2(0.0, 8.0)).shrink(6.0),
         CornerRadius::same(rounding),
-        with_alpha(Color32::BLACK, if pal.dark { 0.42 } else { 0.16 }),
+        with_alpha(Color32::BLACK, if pal.dark { 0.36 } else { 0.12 }),
     );
 
     if let Some(tex) = texture {
@@ -665,32 +666,27 @@ pub fn draw_cover(
         ui.painter().rect_stroke(
             rect,
             CornerRadius::same(rounding),
-            Stroke::new(1.0, with_alpha(Color32::WHITE, if pal.dark { 0.10 } else { 0.08 })),
+            Stroke::new(1.0, with_alpha(Color32::WHITE, if pal.dark { 0.08 } else { 0.06 })),
             StrokeKind::Inside,
         );
     } else {
+        let ph_bg = mix(pal.surface, pal.text, 0.045);
         ui.painter()
-            .rect_filled(rect, CornerRadius::same(rounding), pal.placeholder);
+            .rect_filled(rect, CornerRadius::same(rounding), ph_bg);
         ui.painter().rect_stroke(
             rect,
             CornerRadius::same(rounding),
             Stroke::new(1.0, pal.stroke),
             StrokeKind::Inside,
         );
-        paint_radial_glow(
-            ui.painter(),
-            rect.center(),
-            size * 0.42,
-            pal.text,
-            0.055,
-        );
-        let icon_rect = Rect::from_center_size(rect.center(), Vec2::splat(size * 0.56));
+        let wave_col = mix(ph_bg, pal.text, 0.68);
+        let icon_rect = Rect::from_center_size(rect.center(), Vec2::splat(size * 0.52));
         draw_logo_wave(
             ui.painter(),
             icon_rect,
-            with_alpha(pal.text, 0.80),
+            wave_col,
             level,
-            (size * 0.030).clamp(3.0, 9.0),
+            (size * 0.028).clamp(3.0, 7.5),
         );
     }
     rect
@@ -835,11 +831,11 @@ pub fn waveform_seekbar(
         let col_top = if played {
             pal.fill
         } else if preview {
-            mix(pal.fill, with_alpha(pal.text, 0.35), 0.5)
+            mix(pal.fill, mix(pal.surface, pal.text, 0.28), 0.5)
         } else {
-            with_alpha(pal.text, 0.24)
+            mix(pal.surface, pal.text, 0.18)
         };
-        let col_bot = with_alpha(col_top, if played { 0.38 } else { 0.20 });
+        let col_bot = mix(pal.surface, col_top, if played { 0.45 } else { 0.35 });
 
         ui.painter().rect_filled(
             Rect::from_min_max(pos2(x, baseline - amp * top_max), pos2(x + bar_w, baseline - 0.5)),
