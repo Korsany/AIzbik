@@ -36,6 +36,35 @@ pub struct SkinPalette {
     pub dark: bool,
 }
 
+impl SkinPalette {
+    pub fn lerp(a: &Self, b: &Self, t: f32) -> Self {
+        Self {
+            bg: mix(a.bg, b.bg, t),
+            bg_top: mix(a.bg_top, b.bg_top, t),
+            bg_bottom: mix(a.bg_bottom, b.bg_bottom, t),
+            surface: mix(a.surface, b.surface, t),
+            card: mix(a.card, b.card, t),
+            stroke: mix(a.stroke, b.stroke, t),
+            text: mix(a.text, b.text, t),
+            text_2: mix(a.text_2, b.text_2, t),
+            icon: mix(a.icon, b.icon, t),
+            icon_dim: mix(a.icon_dim, b.icon_dim, t),
+            accent: mix(a.accent, b.accent, t),
+            on_accent: mix(a.on_accent, b.on_accent, t),
+            fill: mix(a.fill, b.fill, t),
+            track: mix(a.track, b.track, t),
+            thumb: mix(a.thumb, b.thumb, t),
+            play_bg: mix(a.play_bg, b.play_bg, t),
+            play_icon: mix(a.play_icon, b.play_icon, t),
+            pill: mix(a.pill, b.pill, t),
+            pill_on: mix(a.pill_on, b.pill_on, t),
+            placeholder: mix(a.placeholder, b.placeholder, t),
+            placeholder_icon: mix(a.placeholder_icon, b.placeholder_icon, t),
+            dark: b.dark,
+        }
+    }
+}
+
 pub const fn rgb(hex: u32) -> Color32 {
     Color32::from_rgb(
         ((hex >> 16) & 0xFF) as u8,

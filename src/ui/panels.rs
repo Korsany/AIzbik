@@ -2,9 +2,15 @@ use crate::model::{
     AppConfig, DrawerTab, EQ_LABELS, EQ_PRESETS, SkinStyle, SortOrder, Track, TrackLyrics,
     YandexTheme, format_time,
 };
-use crate::theme::{SkinPalette, with_alpha};
-use crate::ui::widgets::{IconKind, icon_button, pill_button};
-use egui::{Align, CornerRadius, FontId, Layout, RichText, ScrollArea, Sense, Stroke, Ui, vec2};
+use crate::theme::{SkinPalette, mix, with_alpha};
+use crate::ui::widgets::{
+    IconKind, draw_icon, eq_fader, font_bold, font_med, font_mono, font_reg, icon_button,
+    pill_button, styled_slider, toggle_row,
+};
+use egui::{
+    Align, Align2, CornerRadius, Layout, RichText, ScrollArea, Sense, Stroke, StrokeKind, Ui,
+    pos2, vec2,
+};
 use std::path::{Path, PathBuf};
 
 pub struct PanelState<'a> {
@@ -29,7 +35,6 @@ pub struct PanelState<'a> {
 #[derive(Default)]
 pub struct PanelActions {
     pub set_tab: Option<DrawerTab>,
-    pub close_drawer: bool,
     pub play_track: Option<PathBuf>,
     pub play_from_queue: Option<usize>,
     pub remove_from_queue: Option<usize>,
@@ -56,44 +61,105 @@ pub struct PanelActions {
 pub fn render_drawer(ui: &mut Ui, pal: &SkinPalette, st: &mut PanelState<'_>) -> PanelActions {
     let mut act = PanelActions::default();
 
-    // Header + tabs
-    ui.add_space(10.0);
+    // Sleek segmented tab bar with sliding animated pill indicator
+    ui.add_space(12.0);
+    let inner_w = (ui.available_width() - 28.0).max(260.0);
     ui.horizontal(|ui| {
         ui.add_space(14.0);
-        ui.spacing_mut().item_spacing.x = 6.0;
-        for t in DrawerTab::ALL {
-            if pill_button(ui, t.label(), st.tab == t, pal).clicked() {
+        let tab_h = 36.0;
+        let (bar_rect, _) = ui.allocate_exact_size(vec2(inner_w, tab_h), Sense::hover());
+        ui.painter()
+            .rect_filled(bar_rect, CornerRadius::same(18), with_alpha(pal.text, 0.05));
+        ui.painter().rect_stroke(
+            bar_rect,
+            CornerRadius::same(18),
+            Stroke::new(1.0, pal.stroke),
+            StrokeKind::Inside,
+        );
+
+        let count = DrawerTab::ALL.len() as f32;
+        let cell_w = (inner_w - 6.0) / count;
+        let active_idx = DrawerTab::ALL
+            .iter()
+            .position(|&t| t == st.tab)
+            .unwrap_or(0) as f32;
+        let anim_idx = ui
+            .ctx()
+            .animate_value_with_time(ui.id().with("tab_slide"), active_idx, 0.18);
+        let indicator = egui::Rect::from_min_size(
+            pos2(bar_rect.left() + 3.0 + anim_idx * cell_w, bar_rect.top() + 3.0),
+            vec2(cell_w, tab_h - 6.0),
+        );
+        ui.painter().rect_filled(
+            indicator,
+            CornerRadius::same(15),
+            if pal.dark {
+                with_alpha(pal.text, 0.14)
+            } else {
+                with_alpha(pal.text, 0.10)
+            },
+        );
+
+        for (i, t) in DrawerTab::ALL.into_iter().enumerate() {
+            let cell = egui::Rect::from_min_size(
+                pos2(bar_rect.left() + 3.0 + i as f32 * cell_w, bar_rect.top() + 3.0),
+                vec2(cell_w, tab_h - 6.0),
+            );
+            let resp = ui.interact(cell, ui.id().with(("drawer_tab", i)), Sense::click());
+            if resp.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            let selected = st.tab == t;
+            let fg = if selected {
+                pal.text
+            } else if resp.hovered() {
+                mix(pal.text_2, pal.text, 0.6)
+            } else {
+                pal.text_2
+            };
+            let label = match t {
+                DrawerTab::Library => "Треки",
+                DrawerTab::Queue => "Очередь",
+                DrawerTab::Playlists => "Списки",
+                DrawerTab::Lyrics => "Текст",
+                DrawerTab::Settings => "Звук",
+            };
+            let icon = match t {
+                DrawerTab::Library => IconKind::Library,
+                DrawerTab::Queue => IconKind::Queue,
+                DrawerTab::Playlists => IconKind::Playlist,
+                DrawerTab::Lyrics => IconKind::Lyrics,
+                DrawerTab::Settings => IconKind::Sliders,
+            };
+            let show_text = cell_w >= 76.0;
+            if show_text {
+                draw_icon(
+                    ui.painter(),
+                    pos2(cell.center().x - 24.0, cell.center().y),
+                    13.0,
+                    icon,
+                    fg,
+                );
+                ui.painter().text(
+                    pos2(cell.center().x + 8.0, cell.center().y),
+                    Align2::CENTER_CENTER,
+                    label,
+                    font_med(12.0),
+                    fg,
+                );
+            } else {
+                draw_icon(ui.painter(), cell.center(), 15.0, icon, fg);
+            }
+            if resp.on_hover_text(t.label()).clicked() && !selected {
                 act.set_tab = Some(t);
             }
         }
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.add_space(10.0);
-            if icon_button(
-                ui,
-                IconKind::Close,
-                26.0,
-                14.0,
-                pal.icon_dim,
-                pal.pill_on,
-                "Закрыть панель (Tab)",
-            )
-            .clicked()
-            {
-                act.close_drawer = true;
-            }
-        });
     });
 
-    ui.add_space(8.0);
-    let div = ui.available_rect_before_wrap();
-    ui.painter().line_segment(
-        [div.left_top(), div.right_top()],
-        Stroke::new(1.0, pal.stroke),
-    );
-    ui.add_space(6.0);
+    ui.add_space(10.0);
 
     egui::Frame::NONE
-        .inner_margin(egui::Margin::symmetric(14, 4))
+        .inner_margin(egui::Margin::symmetric(14, 0))
         .show(ui, |ui| match st.tab {
             DrawerTab::Library => render_library(ui, pal, st, &mut act),
             DrawerTab::Queue => render_queue(ui, pal, st, &mut act),
@@ -105,32 +171,76 @@ pub fn render_drawer(ui: &mut Ui, pal: &SkinPalette, st: &mut PanelState<'_>) ->
     act
 }
 
+fn styled_search_box(
+    ui: &mut Ui,
+    query: &mut String,
+    hint: &str,
+    focus: bool,
+    width: f32,
+    pal: &SkinPalette,
+) -> bool {
+    let mut cleared = false;
+    let h = 34.0;
+    let frame = egui::Frame::NONE
+        .fill(with_alpha(pal.text, 0.055))
+        .stroke(Stroke::new(1.0, pal.stroke))
+        .corner_radius(CornerRadius::same(12))
+        .inner_margin(egui::Margin::symmetric(10, 0));
+
+    frame.show(ui, |ui| {
+        ui.set_width((width - 20.0).max(80.0));
+        ui.set_min_height(h);
+        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+            let (ic_r, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
+            draw_icon(ui.painter(), ic_r.center(), 14.0, IconKind::Search, pal.text_2);
+            let te_w = (ui.available_width() - if query.is_empty() { 4.0 } else { 26.0 }).max(40.0);
+            let te = egui::TextEdit::singleline(query)
+                .frame(false)
+                .hint_text(RichText::new(hint).color(pal.text_2).font(font_reg(12.5)))
+                .font(font_reg(13.0))
+                .text_color(pal.text)
+                .desired_width(te_w);
+            let resp = ui.add(te);
+            if focus {
+                resp.request_focus();
+            }
+            if !query.is_empty()
+                && icon_button(ui, IconKind::Close, 20.0, 11.0, pal.icon_dim, pal.pill_on, "Очистить")
+                    .clicked()
+            {
+                query.clear();
+                cleared = true;
+            }
+        });
+    });
+    cleared
+}
+
 fn render_library(
     ui: &mut Ui,
     pal: &SkinPalette,
     st: &mut PanelState<'_>,
     act: &mut PanelActions,
 ) {
-    // Action toolbar
+    // Search + actions
+    let avail_w = ui.available_width();
+    styled_search_box(
+        ui,
+        st.search_query,
+        "Поиск по треку, автору, альбому...",
+        st.focus_search,
+        avail_w,
+        pal,
+    );
+    ui.add_space(8.0);
+
     ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
         if pill_button(ui, "+ Папка", false, pal).clicked() {
             act.add_folder = true;
         }
         if pill_button(ui, "+ Файлы", false, pal).clicked() {
             act.add_files = true;
-        }
-        if icon_button(
-            ui,
-            IconKind::Refresh,
-            28.0,
-            15.0,
-            if st.scanning { pal.accent } else { pal.icon_dim },
-            pal.pill_on,
-            "Пересканировать медиатеку",
-        )
-        .clicked()
-        {
-            act.rescan = true;
         }
         let fav_col = if *st.only_favorites {
             pal.accent
@@ -144,7 +254,7 @@ fn render_library(
             } else {
                 IconKind::Heart
             },
-            28.0,
+            30.0,
             15.0,
             fav_col,
             pal.pill_on,
@@ -154,68 +264,84 @@ fn render_library(
         {
             *st.only_favorites = !*st.only_favorites;
         }
+        if icon_button(
+            ui,
+            IconKind::Refresh,
+            30.0,
+            15.0,
+            if st.scanning { pal.accent } else { pal.icon_dim },
+            pal.pill_on,
+            "Пересканировать",
+        )
+        .clicked()
+        {
+            act.rescan = true;
+        }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let text = if st.scanning {
                 "Сканирую...".to_string()
             } else {
-                format!("{} тр.", st.filtered_indices.len())
+                format!("{}", st.filtered_indices.len())
             };
-            ui.label(RichText::new(text).size(11.5).color(pal.text_2));
+            ui.label(RichText::new(text).font(font_mono(11.5)).color(pal.text_2));
         });
     });
 
     ui.add_space(6.0);
 
-    // Search + Sort row
-    ui.horizontal(|ui| {
-        let search_w = (ui.available_width() - 122.0).max(120.0);
-        let te = egui::TextEdit::singleline(st.search_query)
-            .hint_text("Поиск по треку, автору, альбому...")
-            .desired_width(search_w)
-            .margin(vec2(10.0, 6.0));
-        let resp = ui.add(te);
-        if st.focus_search {
-            resp.request_focus();
+    // Compact sort pill strip (no ugly ComboBox!)
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        for order in SortOrder::ALL {
+            let active = *st.sort_order == order;
+            let f = font_med(11.0);
+            let g = ui.painter().layout_no_wrap(order.label().to_string(), f.clone(), pal.text);
+            let (r, resp) = ui.allocate_exact_size(vec2(g.size().x + 16.0, 22.0), Sense::click());
+            if resp.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            let bg = if active {
+                with_alpha(pal.accent, 0.18)
+            } else if resp.hovered() {
+                pal.pill
+            } else {
+                egui::Color32::TRANSPARENT
+            };
+            ui.painter().rect_filled(r, CornerRadius::same(11), bg);
+            ui.painter().text(
+                r.center(),
+                Align2::CENTER_CENTER,
+                order.label(),
+                f,
+                if active { pal.accent } else { pal.text_2 },
+            );
+            if resp.clicked() {
+                *st.sort_order = order;
+            }
         }
-        if !st.search_query.is_empty()
-            && icon_button(
-                ui,
-                IconKind::Close,
-                22.0,
-                12.0,
-                pal.icon_dim,
-                pal.pill_on,
-                "Очистить",
-            )
-            .clicked()
-        {
-            st.search_query.clear();
-        }
-
-        egui::ComboBox::from_id_salt("sort_combo")
-            .selected_text(st.sort_order.label())
-            .width(102.0)
-            .show_ui(ui, |ui| {
-                for order in SortOrder::ALL {
-                    ui.selectable_value(st.sort_order, order, order.label());
-                }
-            });
     });
 
     ui.add_space(8.0);
 
     if st.filtered_indices.is_empty() {
         ui.vertical_centered(|ui| {
-            ui.add_space(48.0);
+            ui.add_space(56.0);
             let msg = if st.library.is_empty() {
-                "Медиатека пуста.\nДобавь папку или перетащи аудиофайлы прямо в окно."
+                "Медиатека пуста"
             } else {
-                "Ничего не найдено."
+                "Ничего не найдено"
             };
-            ui.label(RichText::new(msg).color(pal.text_2).size(13.5));
+            ui.label(RichText::new(msg).font(font_bold(15.5)).color(pal.text));
+            ui.add_space(4.0);
+            let sub = if st.library.is_empty() {
+                "Выбери папку или перетащи MP3 / FLAC / OGG прямо в окно"
+            } else {
+                "Попробуй изменить поисковый запрос"
+            };
+            ui.label(RichText::new(sub).font(font_reg(12.5)).color(pal.text_2));
             if st.library.is_empty() {
-                ui.add_space(12.0);
-                if pill_button(ui, "Выбрать папку с музыкой", true, pal).clicked() {
+                ui.add_space(16.0);
+                if pill_button(ui, "Открыть папку с музыкой", true, pal).clicked() {
                     act.add_folder = true;
                 }
             }
@@ -223,7 +349,7 @@ fn render_library(
         return;
     }
 
-    let row_h = 48.0;
+    let row_h = 52.0;
     let total_rows = st.filtered_indices.len();
     ScrollArea::vertical()
         .id_salt("library_scroll")
@@ -239,44 +365,41 @@ fn render_library(
                 let is_cur = st.current_track == Some(track.path.as_path());
                 let is_fav = st.cfg.favorites.contains(&track.path);
 
-                let (rect, resp) = ui.allocate_exact_size(
-                    vec2(ui.available_width(), row_h - 2.0),
-                    Sense::click(),
-                );
+                let (rect, resp) =
+                    ui.allocate_exact_size(vec2(ui.available_width(), row_h - 4.0), Sense::click());
                 let hovered = resp.hovered();
+                let hov_t = ui
+                    .ctx()
+                    .animate_bool_responsive(resp.id.with("rh"), hovered);
                 if hovered {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                 }
                 let bg = if is_cur {
-                    pal.pill_on
-                } else if hovered {
-                    pal.pill
+                    with_alpha(pal.accent, if pal.dark { 0.14 } else { 0.16 })
                 } else {
-                    egui::Color32::TRANSPARENT
+                    with_alpha(pal.text, 0.055 * hov_t)
                 };
-                ui.painter()
-                    .rect_filled(rect, CornerRadius::same(10), bg);
+                ui.painter().rect_filled(rect, CornerRadius::same(12), bg);
+
                 if is_cur {
                     ui.painter().rect_filled(
                         egui::Rect::from_min_size(
-                            rect.left_top() + vec2(4.0, 11.0),
-                            vec2(3.0, rect.height() - 22.0),
+                            rect.left_top() + vec2(6.0, 13.0),
+                            vec2(3.0, rect.height() - 26.0),
                         ),
                         CornerRadius::same(2),
                         pal.accent,
                     );
                 }
 
-                let inner = rect.shrink2(vec2(12.0, 5.0));
-                let mut text_rect = inner;
-                text_rect.max.x -= 92.0;
-
+                let inner = rect.shrink2(vec2(14.0, 6.0));
+                let title_col = if is_cur { pal.accent } else { pal.text };
                 ui.painter().text(
-                    egui::pos2(text_rect.left(), text_rect.top() + 9.0),
-                    egui::Align2::LEFT_CENTER,
-                    truncate_str(track.display_title(), 42),
-                    FontId::proportional(13.5),
-                    if is_cur { pal.accent } else { pal.text },
+                    pos2(inner.left() + if is_cur { 4.0 } else { 0.0 }, inner.top() + 9.0),
+                    Align2::LEFT_CENTER,
+                    truncate_str(track.display_title(), 40),
+                    font_med(13.5),
+                    title_col,
                 );
                 let sub = if track.album.is_empty() {
                     track.display_artist().to_string()
@@ -284,26 +407,26 @@ fn render_library(
                     format!("{} · {}", track.display_artist(), track.album)
                 };
                 ui.painter().text(
-                    egui::pos2(text_rect.left(), text_rect.top() + 27.0),
-                    egui::Align2::LEFT_CENTER,
-                    truncate_str(&sub, 48),
-                    FontId::proportional(11.5),
+                    pos2(inner.left() + if is_cur { 4.0 } else { 0.0 }, inner.top() + 27.0),
+                    Align2::LEFT_CENTER,
+                    truncate_str(&sub, 44),
+                    font_reg(11.5),
                     pal.text_2,
                 );
 
                 // Duration
                 ui.painter().text(
-                    egui::pos2(inner.right() - 48.0, inner.center().y),
-                    egui::Align2::RIGHT_CENTER,
+                    pos2(inner.right() - 52.0, inner.center().y),
+                    Align2::RIGHT_CENTER,
                     format_time(track.duration_sec as f64),
-                    FontId::monospace(11.0),
+                    font_mono(11.0),
                     pal.text_2,
                 );
 
-                // Right mini buttons (favorite + enqueue)
+                // Heart button
                 let fav_rect = egui::Rect::from_center_size(
-                    egui::pos2(inner.right() - 28.0, inner.center().y),
-                    vec2(22.0, 22.0),
+                    pos2(inner.right() - 30.0, inner.center().y),
+                    vec2(24.0, 24.0),
                 );
                 let fav_resp = ui.interact(
                     fav_rect,
@@ -311,10 +434,10 @@ fn render_library(
                     Sense::click(),
                 );
                 if hovered || is_fav {
-                    crate::ui::widgets::draw_icon(
+                    draw_icon(
                         ui.painter(),
                         fav_rect.center(),
-                        13.0,
+                        14.0,
                         if is_fav {
                             IconKind::HeartFilled
                         } else {
@@ -327,9 +450,10 @@ fn render_library(
                     act.toggle_favorite = Some(track.path.clone());
                 }
 
+                // Queue button
                 let add_rect = egui::Rect::from_center_size(
-                    egui::pos2(inner.right() - 6.0, inner.center().y),
-                    vec2(22.0, 22.0),
+                    pos2(inner.right() - 6.0, inner.center().y),
+                    vec2(24.0, 24.0),
                 );
                 let add_resp = ui.interact(
                     add_rect,
@@ -337,38 +461,25 @@ fn render_library(
                     Sense::click(),
                 );
                 if hovered {
-                    crate::ui::widgets::draw_icon(
-                        ui.painter(),
-                        add_rect.center(),
-                        13.0,
-                        IconKind::Plus,
-                        pal.icon_dim,
-                    );
+                    draw_icon(ui.painter(), add_rect.center(), 14.0, IconKind::Plus, pal.icon_dim);
                 }
                 let add_clicked = add_resp.on_hover_text("В очередь").clicked();
                 if add_clicked {
                     act.enqueue_track = Some(track.path.clone());
                 }
-
                 if resp.clicked() && !fav_resp.clicked() && !add_clicked {
                     act.play_track = Some(track.path.clone());
                 }
-
-                ui.add_space(2.0);
+                ui.add_space(4.0);
             }
         });
 }
 
-fn render_queue(
-    ui: &mut Ui,
-    pal: &SkinPalette,
-    st: &PanelState<'_>,
-    act: &mut PanelActions,
-) {
+fn render_queue(ui: &mut Ui, pal: &SkinPalette, st: &PanelState<'_>, act: &mut PanelActions) {
     ui.horizontal(|ui| {
         ui.label(
-            RichText::new(format!("Треков в очереди: {}", st.queue.len()))
-                .size(12.5)
+            RichText::new(format!("В очереди: {}", st.queue.len()))
+                .font(font_med(12.5))
                 .color(pal.text_2),
         );
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -381,8 +492,8 @@ fn render_queue(
 
     if st.queue.is_empty() {
         ui.vertical_centered(|ui| {
-            ui.add_space(48.0);
-            ui.label(RichText::new("Очередь пуста.").color(pal.text_2));
+            ui.add_space(56.0);
+            ui.label(RichText::new("Очередь пуста").font(font_bold(15.0)).color(pal.text));
         });
         return;
     }
@@ -405,81 +516,58 @@ fn render_queue(
                 let is_cur = st.current_track == Some(path.as_path());
 
                 ui.horizontal(|ui| {
-                    let row_w = (ui.available_width() - 82.0).max(120.0);
-                    let (rect, resp) = ui.allocate_exact_size(vec2(row_w, 40.0), Sense::click());
+                    let row_w = (ui.available_width() - 80.0).max(120.0);
+                    let (rect, resp) = ui.allocate_exact_size(vec2(row_w, 44.0), Sense::click());
+                    let hov_t = ui
+                        .ctx()
+                        .animate_bool_responsive(resp.id.with("qh"), resp.hovered());
                     if resp.hovered() {
                         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                     }
                     ui.painter().rect_filled(
                         rect,
-                        CornerRadius::same(8),
+                        CornerRadius::same(10),
                         if is_cur {
-                            pal.pill_on
-                        } else if resp.hovered() {
-                            pal.pill
+                            with_alpha(pal.accent, 0.14)
                         } else {
-                            egui::Color32::TRANSPARENT
+                            with_alpha(pal.text, 0.055 * hov_t)
                         },
                     );
                     ui.painter().text(
-                        egui::pos2(rect.left() + 10.0, rect.top() + 13.0),
-                        egui::Align2::LEFT_CENTER,
-                        truncate_str(&title, 36),
-                        FontId::proportional(13.0),
+                        pos2(rect.left() + 12.0, rect.top() + 14.0),
+                        Align2::LEFT_CENTER,
+                        truncate_str(&title, 34),
+                        font_med(13.0),
                         if is_cur { pal.accent } else { pal.text },
                     );
                     ui.painter().text(
-                        egui::pos2(rect.left() + 10.0, rect.top() + 28.0),
-                        egui::Align2::LEFT_CENTER,
-                        truncate_str(artist, 38),
-                        FontId::proportional(11.0),
+                        pos2(rect.left() + 12.0, rect.top() + 30.0),
+                        Align2::LEFT_CENTER,
+                        truncate_str(artist, 36),
+                        font_reg(11.0),
                         pal.text_2,
                     );
                     if resp.clicked() {
                         act.play_from_queue = Some(idx);
                     }
 
-                    if icon_button(
-                        ui,
-                        IconKind::ChevronUp,
-                        22.0,
-                        12.0,
-                        pal.icon_dim,
-                        pal.pill_on,
-                        "Выше",
-                    )
-                    .clicked()
+                    if icon_button(ui, IconKind::ChevronUp, 24.0, 12.0, pal.icon_dim, pal.pill_on, "Выше")
+                        .clicked()
                     {
                         act.move_queue_up = Some(idx);
                     }
-                    if icon_button(
-                        ui,
-                        IconKind::ChevronDown,
-                        22.0,
-                        12.0,
-                        pal.icon_dim,
-                        pal.pill_on,
-                        "Ниже",
-                    )
-                    .clicked()
+                    if icon_button(ui, IconKind::ChevronDown, 24.0, 12.0, pal.icon_dim, pal.pill_on, "Ниже")
+                        .clicked()
                     {
                         act.move_queue_down = Some(idx);
                     }
-                    if icon_button(
-                        ui,
-                        IconKind::Trash,
-                        22.0,
-                        12.0,
-                        pal.icon_dim,
-                        pal.pill_on,
-                        "Убрать",
-                    )
-                    .clicked()
+                    if icon_button(ui, IconKind::Trash, 24.0, 12.0, pal.icon_dim, pal.pill_on, "Убрать")
+                        .clicked()
                     {
                         act.remove_from_queue = Some(idx);
                     }
                 });
-                ui.add_space(2.0);
+                ui.add_space(3.0);
             }
         });
 }
@@ -490,16 +578,29 @@ fn render_playlists(
     st: &mut PanelState<'_>,
     act: &mut PanelActions,
 ) {
-    // Create new playlist row
     ui.horizontal(|ui| {
         let w = (ui.available_width() - 96.0).max(120.0);
-        let resp = ui.add(
-            egui::TextEdit::singleline(st.new_playlist_name)
-                .hint_text("Новый плейлист...")
-                .desired_width(w)
-                .margin(vec2(10.0, 6.0)),
-        );
-        let submit = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        let frame = egui::Frame::NONE
+            .fill(with_alpha(pal.text, 0.055))
+            .stroke(Stroke::new(1.0, pal.stroke))
+            .corner_radius(CornerRadius::same(12))
+            .inner_margin(egui::Margin::symmetric(10, 0));
+        let mut submit = false;
+        frame.show(ui, |ui| {
+            ui.set_width((w - 20.0).max(60.0));
+            ui.set_min_height(32.0);
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                let resp = ui.add(
+                    egui::TextEdit::singleline(st.new_playlist_name)
+                        .frame(false)
+                        .hint_text(RichText::new("Название плейлиста...").color(pal.text_2))
+                        .font(font_reg(13.0))
+                        .text_color(pal.text)
+                        .desired_width(ui.available_width()),
+                );
+                submit = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            });
+        });
         if (pill_button(ui, "Создать", true, pal).clicked() || submit)
             && !st.new_playlist_name.trim().is_empty()
         {
@@ -508,24 +609,27 @@ fn render_playlists(
         }
     });
 
-    ui.add_space(8.0);
+    ui.add_space(10.0);
 
     if st.cfg.playlists.is_empty() {
         ui.vertical_centered(|ui| {
-            ui.add_space(40.0);
+            ui.add_space(50.0);
+            ui.label(RichText::new("Нет плейлистов").font(font_bold(15.0)).color(pal.text));
+            ui.add_space(4.0);
             ui.label(
-                RichText::new("Создай первый плейлист и добавляй в него треки.")
+                RichText::new("Создай первый и добавляй в него треки")
+                    .font(font_reg(12.5))
                     .color(pal.text_2),
             );
         });
         return;
     }
 
-    // Playlist pills
     ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
         for (idx, pl) in st.cfg.playlists.iter().enumerate() {
             let active = *st.selected_playlist == Some(idx);
-            let label = format!("{} ({})", pl.name, pl.tracks.len());
+            let label = format!("{} · {}", pl.name, pl.tracks.len());
             if pill_button(ui, &label, active, pal).clicked() {
                 *st.selected_playlist = Some(idx);
             }
@@ -535,7 +639,6 @@ fn render_playlists(
     if st.selected_playlist.is_none() {
         *st.selected_playlist = Some(0);
     }
-
     let Some(sel_idx) = *st.selected_playlist else {
         return;
     };
@@ -549,9 +652,7 @@ fn render_playlists(
         if pill_button(ui, "Играть все", true, pal).clicked() {
             act.play_playlist = Some(sel_idx);
         }
-        if st.current_track.is_some()
-            && pill_button(ui, "+ Текущий трек", false, pal).clicked()
-        {
+        if st.current_track.is_some() && pill_button(ui, "+ Текущий", false, pal).clicked() {
             act.add_current_to_playlist = Some(sel_idx);
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -593,34 +694,35 @@ fn render_playlists(
                 let artist = track.map(|t| t.display_artist()).unwrap_or("");
                 let is_cur = st.current_track == Some(path.as_path());
                 ui.horizontal(|ui| {
-                    let row_w = (ui.available_width() - 30.0).max(120.0);
-                    let (rect, resp) = ui.allocate_exact_size(vec2(row_w, 40.0), Sense::click());
+                    let row_w = (ui.available_width() - 28.0).max(120.0);
+                    let (rect, resp) = ui.allocate_exact_size(vec2(row_w, 44.0), Sense::click());
+                    let hov_t = ui
+                        .ctx()
+                        .animate_bool_responsive(resp.id.with("plh"), resp.hovered());
                     if resp.hovered() {
                         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                     }
                     ui.painter().rect_filled(
                         rect,
-                        CornerRadius::same(8),
+                        CornerRadius::same(10),
                         if is_cur {
-                            pal.pill_on
-                        } else if resp.hovered() {
-                            pal.pill
+                            with_alpha(pal.accent, 0.14)
                         } else {
-                            egui::Color32::TRANSPARENT
+                            with_alpha(pal.text, 0.055 * hov_t)
                         },
                     );
                     ui.painter().text(
-                        egui::pos2(rect.left() + 10.0, rect.top() + 13.0),
-                        egui::Align2::LEFT_CENTER,
-                        truncate_str(&title, 38),
-                        FontId::proportional(13.0),
+                        pos2(rect.left() + 12.0, rect.top() + 14.0),
+                        Align2::LEFT_CENTER,
+                        truncate_str(&title, 36),
+                        font_med(13.0),
                         if is_cur { pal.accent } else { pal.text },
                     );
                     ui.painter().text(
-                        egui::pos2(rect.left() + 10.0, rect.top() + 28.0),
-                        egui::Align2::LEFT_CENTER,
-                        truncate_str(artist, 40),
-                        FontId::proportional(11.0),
+                        pos2(rect.left() + 12.0, rect.top() + 30.0),
+                        Align2::LEFT_CENTER,
+                        truncate_str(artist, 38),
+                        font_reg(11.0),
                         pal.text_2,
                     );
                     if resp.clicked() {
@@ -630,42 +732,32 @@ fn render_playlists(
                         ui,
                         IconKind::Close,
                         22.0,
-                        12.0,
+                        11.0,
                         pal.icon_dim,
                         pal.pill_on,
-                        "Удалить из плейлиста",
+                        "Убрать",
                     )
                     .clicked()
                     {
                         act.remove_from_playlist = Some((sel_idx, t_idx));
                     }
                 });
-                ui.add_space(2.0);
+                ui.add_space(3.0);
             }
         });
 }
 
-fn render_lyrics(
-    ui: &mut Ui,
-    pal: &SkinPalette,
-    st: &PanelState<'_>,
-    act: &mut PanelActions,
-) {
+fn render_lyrics(ui: &mut Ui, pal: &SkinPalette, st: &PanelState<'_>, act: &mut PanelActions) {
     if st.lyrics.is_empty() {
         ui.vertical_centered(|ui| {
-            ui.add_space(64.0);
-            ui.label(
-                RichText::new("Текст не найден")
-                    .size(16.0)
-                    .strong()
-                    .color(pal.text),
-            );
+            ui.add_space(68.0);
+            ui.label(RichText::new("Текст не найден").font(font_bold(16.0)).color(pal.text));
             ui.add_space(6.0);
             ui.label(
                 RichText::new(
-                    "Положи файл с расширением .lrc или .txt\nрядом с треком (с тем же именем)\nили вшей текст в тег LYRICS.",
+                    "Положи .lrc или .txt рядом с треком\nили вшей текст в тег LYRICS",
                 )
-                .size(12.5)
+                .font(font_reg(12.5))
                 .color(pal.text_2),
             );
         });
@@ -683,7 +775,7 @@ fn render_lyrics(
         .id_salt("lyrics_scroll")
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            ui.add_space(16.0);
+            ui.add_space(20.0);
             if st.lyrics.synced {
                 for (i, line) in st.lyrics.lines.iter().enumerate() {
                     let is_active = active_idx == Some(i);
@@ -696,18 +788,17 @@ fn render_lyrics(
                     let color = if is_active {
                         pal.text
                     } else if is_past {
-                        with_alpha(pal.text, 0.45)
+                        with_alpha(pal.text, 0.36)
                     } else {
-                        with_alpha(pal.text, 0.58)
+                        with_alpha(pal.text, 0.54)
                     };
-                    let font = FontId::proportional(if is_active { 19.0 } else { 15.0 });
-                    let rich = if is_active {
-                        RichText::new(text).font(font).strong().color(color)
+                    let font = if is_active {
+                        font_bold(20.5)
                     } else {
-                        RichText::new(text).font(font).color(color)
+                        font_med(15.5)
                     };
                     let resp = ui.add(
-                        egui::Label::new(rich)
+                        egui::Label::new(RichText::new(text).font(font).color(color))
                             .wrap()
                             .sense(Sense::click()),
                     );
@@ -720,19 +811,19 @@ fn render_lyrics(
                     if is_active && st.lyrics_auto_scroll {
                         resp.scroll_to_me(Some(Align::Center));
                     }
-                    ui.add_space(10.0);
+                    ui.add_space(12.0);
                 }
             } else {
                 ui.add(
                     egui::Label::new(
                         RichText::new(&st.lyrics.plain)
-                            .size(14.5)
+                            .font(font_reg(14.5))
                             .color(pal.text),
                     )
                     .wrap(),
                 );
             }
-            ui.add_space(32.0);
+            ui.add_space(40.0);
         });
 }
 
@@ -746,9 +837,10 @@ fn render_settings(
         .id_salt("settings_scroll")
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            // Skins card
-            section_card(ui, pal, "Внешний вид", |ui| {
+            // Appearance bento card
+            section_card(ui, pal, "Оформление", |ui| {
                 ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
                     for skin in SkinStyle::ALL {
                         if pill_button(ui, skin.label(), st.cfg.skin == skin, pal).clicked() {
                             st.cfg.skin = skin;
@@ -759,7 +851,11 @@ fn render_settings(
                 if st.cfg.skin == SkinStyle::Yandex {
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("Тема Яндекс:").size(12.5).color(pal.text_2));
+                        ui.label(
+                            RichText::new("Тема Яндекс:")
+                                .font(font_reg(12.5))
+                                .color(pal.text_2),
+                        );
                         for t in [YandexTheme::Dark, YandexTheme::Light] {
                             if pill_button(ui, t.label(), st.cfg.yandex_theme == t, pal).clicked() {
                                 st.cfg.yandex_theme = t;
@@ -768,23 +864,14 @@ fn render_settings(
                         }
                     });
                 }
-                ui.add_space(8.0);
-                if ui
-                    .checkbox(&mut st.cfg.dynamic_bg, "Динамический цвет от обложки")
-                    .changed()
-                {
+                ui.add_space(10.0);
+                if toggle_row(ui, "Цвет от обложки", &mut st.cfg.dynamic_bg, pal) {
                     act.config_changed = true;
                 }
-                if ui
-                    .checkbox(&mut st.cfg.waveform_enabled, "Показывать волну на всех скинах")
-                    .changed()
-                {
+                if toggle_row(ui, "Волна на всех скинах", &mut st.cfg.waveform_enabled, pal) {
                     act.config_changed = true;
                 }
-                if ui
-                    .checkbox(&mut st.cfg.show_tech_badge, "Показывать формат и битрейт")
-                    .changed()
-                {
+                if toggle_row(ui, "Бейдж формата и битрейта", &mut st.cfg.show_tech_badge, pal) {
                     act.config_changed = true;
                 }
             });
@@ -792,18 +879,24 @@ fn render_settings(
             ui.add_space(10.0);
 
             // Speed card
-            section_card(ui, pal, "Скорость воспроизведения", |ui| {
+            section_card(ui, pal, "Скорость", |ui| {
                 ui.horizontal(|ui| {
-                    let slider = egui::Slider::new(&mut st.cfg.speed, 0.5..=2.0)
-                        .step_by(0.05)
-                        .suffix("×");
-                    if ui.add(slider).changed() {
+                    let w = (ui.available_width() - 56.0).max(100.0);
+                    if styled_slider(ui, w, &mut st.cfg.speed, 0.5..=2.0, pal) {
                         act.speed_changed = true;
                         act.config_changed = true;
                     }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.label(
+                            RichText::new(format!("{:.2}×", st.cfg.speed))
+                                .font(font_mono(12.0))
+                                .color(pal.text),
+                        );
+                    });
                 });
-                ui.add_space(6.0);
+                ui.add_space(8.0);
                 ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
                     for s in [0.75f32, 1.0, 1.25, 1.5, 2.0] {
                         let active = (st.cfg.speed - s).abs() < 0.01;
                         if pill_button(ui, &format!("{s}×"), active, pal).clicked() {
@@ -817,30 +910,31 @@ fn render_settings(
 
             ui.add_space(10.0);
 
-            // 10-band Equalizer card
-            section_card(ui, pal, "Эквалайзер (10 полос)", |ui| {
+            // 10-band EQ card
+            section_card(ui, pal, "Эквалайзер", |ui| {
+                if toggle_row(ui, "10-полосный EQ", &mut st.cfg.eq.enabled, pal) {
+                    act.eq_changed = true;
+                    act.config_changed = true;
+                }
+                ui.add_space(4.0);
                 ui.horizontal(|ui| {
-                    if ui.checkbox(&mut st.cfg.eq.enabled, "Включён").changed() {
+                    ui.label(RichText::new("Преамп").font(font_reg(12.0)).color(pal.text_2));
+                    let w = (ui.available_width() - 62.0).max(80.0);
+                    if styled_slider(ui, w, &mut st.cfg.eq.preamp_db, -12.0..=6.0, pal) {
                         act.eq_changed = true;
                         act.config_changed = true;
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.label(
-                            RichText::new(format!("Преамп: {:+.1} dB", st.cfg.eq.preamp_db))
-                                .size(11.5)
+                            RichText::new(format!("{:+.1} dB", st.cfg.eq.preamp_db))
+                                .font(font_mono(10.5))
                                 .color(pal.text_2),
                         );
                     });
                 });
-                if ui
-                    .add(egui::Slider::new(&mut st.cfg.eq.preamp_db, -12.0..=6.0).text("Преамп (dB)"))
-                    .changed()
-                {
-                    act.eq_changed = true;
-                    act.config_changed = true;
-                }
-                ui.add_space(6.0);
+                ui.add_space(8.0);
                 ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(5.0, 5.0);
                     for preset in EQ_PRESETS {
                         let is_match = st
                             .cfg
@@ -857,7 +951,7 @@ fn render_settings(
                         }
                     }
                 });
-                ui.add_space(10.0);
+                ui.add_space(12.0);
                 ui.horizontal(|ui| {
                     let col_w = ((ui.available_width() - 9.0 * 4.0) / 10.0).max(24.0);
                     ui.spacing_mut().item_spacing.x = 4.0;
@@ -865,25 +959,26 @@ fn render_settings(
                         ui.vertical(|ui| {
                             ui.set_width(col_w);
                             ui.with_layout(Layout::top_down(Align::Center), |ui| {
-                                let slider = egui::Slider::new(
+                                if eq_fader(
+                                    ui,
+                                    col_w,
+                                    108.0,
                                     &mut st.cfg.eq.bands_db[i],
-                                    -12.0..=12.0,
-                                )
-                                .vertical()
-                                .show_value(false);
-                                if ui.add_sized([col_w, 108.0], slider).changed() {
+                                    pal,
+                                    st.cfg.eq.enabled,
+                                ) {
                                     act.eq_changed = true;
                                     act.config_changed = true;
                                 }
                                 ui.label(
                                     RichText::new(EQ_LABELS[i])
-                                        .font(FontId::monospace(10.0))
+                                        .font(font_mono(9.5))
                                         .color(pal.text_2),
                                 );
                                 ui.label(
                                     RichText::new(format!("{:+.0}", st.cfg.eq.bands_db[i]))
-                                        .font(FontId::monospace(9.5))
-                                        .color(if st.cfg.eq.bands_db[i].abs() > 0.2 {
+                                        .font(font_mono(9.5))
+                                        .color(if st.cfg.eq.enabled && st.cfg.eq.bands_db[i].abs() > 0.2 {
                                             pal.accent
                                         } else {
                                             pal.text_2
@@ -897,17 +992,21 @@ fn render_settings(
 
             ui.add_space(10.0);
 
-            // Library folders card
+            // Folders card
             section_card(ui, pal, "Папки медиатеки", |ui| {
                 if st.cfg.folders.is_empty() {
-                    ui.label(RichText::new("Папки не добавлены.").color(pal.text_2));
+                    ui.label(
+                        RichText::new("Папки не добавлены.")
+                            .font(font_reg(12.5))
+                            .color(pal.text_2),
+                    );
                 } else {
                     for (i, folder) in st.cfg.folders.iter().enumerate() {
                         ui.horizontal(|ui| {
                             ui.add(
                                 egui::Label::new(
                                     RichText::new(folder.to_string_lossy().as_ref())
-                                        .size(12.0)
+                                        .font(font_reg(12.0))
                                         .color(pal.text),
                                 )
                                 .truncate(),
@@ -920,7 +1019,7 @@ fn render_settings(
                                     12.0,
                                     pal.icon_dim,
                                     pal.pill_on,
-                                    "Удалить папку",
+                                    "Удалить",
                                 )
                                 .clicked()
                                 {
@@ -930,44 +1029,31 @@ fn render_settings(
                         });
                     }
                 }
-                ui.add_space(6.0);
+                ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     if pill_button(ui, "+ Добавить папку", false, pal).clicked() {
                         act.add_folder = true;
                     }
-                    if pill_button(ui, "Пересканировать", false, pal).clicked() {
+                    if pill_button(ui, "Обновить", false, pal).clicked() {
                         act.rescan = true;
                     }
                 });
             });
 
-            ui.add_space(10.0);
-            ui.label(
-                RichText::new(
-                    "Хоткеи: Space — пауза, ←/→ — треки, ↑/↓ — громкость, M — звук, S — шафл, R — повтор, L — текст, Q — очередь, Tab — панель, Ctrl+F — поиск",
-                )
-                .size(11.0)
-                .color(pal.text_2),
-            );
             ui.add_space(12.0);
         });
 }
 
 fn section_card(ui: &mut Ui, pal: &SkinPalette, title: &str, body: impl FnOnce(&mut Ui)) {
     egui::Frame::NONE
-        .fill(pal.card)
+        .fill(with_alpha(pal.text, 0.038))
         .stroke(Stroke::new(1.0, pal.stroke))
-        .corner_radius(CornerRadius::same(12))
-        .inner_margin(egui::Margin::same(12))
+        .corner_radius(CornerRadius::same(16))
+        .inner_margin(egui::Margin::same(14))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(
-                RichText::new(title)
-                    .size(13.0)
-                    .strong()
-                    .color(pal.text),
-            );
-            ui.add_space(8.0);
+            ui.label(RichText::new(title).font(font_bold(13.5)).color(pal.text));
+            ui.add_space(10.0);
             body(ui);
         });
 }

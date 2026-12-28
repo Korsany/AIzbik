@@ -6,19 +6,20 @@ use crate::audio::{AudioCmd, AudioEngine, AudioEvent, compute_waveform};
 use crate::library;
 use crate::media_keys::{MediaKeyCmd, MediaKeyService};
 use crate::model::{
-    AppConfig, DrawerTab, Playlist, RepeatMode, SkinStyle, SortOrder, Track, TrackLyrics,
+    AppConfig, DrawerTab, Playlist, RepeatMode, SortOrder, Track, TrackLyrics,
 };
 use crate::theme::{CoverStats, SkinPalette, cover_stats, palette_for, with_alpha};
-use crate::ui::panels::{PanelState, render_drawer};
-use crate::ui::player::{PlayerViewState, render_player};
+use crate::ui::panels::{PanelActions, PanelState, render_drawer};
+use crate::ui::player::{PlayerActions, PlayerViewState, render_player};
+use crate::ui::widgets::{font_med, font_reg};
 use crossbeam_channel::{Receiver, Sender, unbounded};
-use egui::{Color32, ColorImage, CornerRadius, TextureHandle, TextureOptions, Vec2, ViewportCommand};
+use egui::{
+    Align2, Color32, ColorImage, CornerRadius, Sense, Stroke, StrokeKind, TextureHandle,
+    TextureOptions, pos2, vec2,
+};
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
-
-const COMPACT_SIZE: Vec2 = Vec2::new(440.0, 670.0);
-const EXPANDED_SIZE: Vec2 = Vec2::new(900.0, 670.0);
 
 enum BgResult {
     ScanDone(Vec<Track>),
@@ -60,7 +61,12 @@ pub struct AIzbikApp {
     waveform: Vec<f32>,
     lyrics: TrackLyrics,
 
-    drawer_open: bool,
+    /// Smoothly interpolated active palette
+    cur_pal: SkinPalette,
+    last_frame: Instant,
+
+    /// Only used when window is narrowed below 740px
+    narrow_show_panel: bool,
     active_tab: DrawerTab,
     search_query: String,
     focus_search: bool,
@@ -78,7 +84,7 @@ pub struct AIzbikApp {
 }
 
 impl AIzbikApp {
-    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+    pub fn new(_cc: &eframe::CreationContext<'_>) -> Self {
         let cfg = library::load_config();
         let lib_cache = library::load_library_cache();
 
@@ -91,6 +97,7 @@ impl AIzbikApp {
         let media_keys = MediaKeyService::new(media_tx);
         let (bg_tx, bg_rx) = unbounded();
 
+        let initial_pal = palette_for(cfg.skin, None, cfg.yandex_theme, cfg.dynamic_bg);
         let initial_queue: Vec<PathBuf> = lib_cache.iter().map(|t| t.path.clone()).collect();
         let toast = if !audio.has_output() {
             Some(("Не найдено аудиоустройство вывода".to_string(), Instant::now()))
@@ -118,7 +125,9 @@ impl AIzbikApp {
             cover_stats: None,
             waveform: Vec::new(),
             lyrics: TrackLyrics::default(),
-            drawer_open: false,
+            cur_pal: initial_pal,
+            last_frame: Instant::now(),
+            narrow_show_panel: false,
             active_tab: DrawerTab::Library,
             search_query: String::new(),
             focus_search: false,
@@ -136,19 +145,16 @@ impl AIzbikApp {
 
         app.rebuild_filter();
 
-        // Restore last track metadata (paused) if it still exists
         if let Some(last) = app.cfg.last_track.clone()
             && last.exists()
         {
             app.load_track(last, false);
         }
 
-        // Background refresh of configured folders if library cache is empty
         if app.library.is_empty() && !app.cfg.folders.is_empty() {
             app.trigger_rescan();
         }
 
-        cc.egui_ctx.set_pixels_per_point(cc.egui_ctx.pixels_per_point());
         app
     }
 
@@ -245,10 +251,8 @@ impl AIzbikApp {
                 self.config_dirty = true;
             }
             self.trigger_rescan();
-            if !self.drawer_open {
-                self.drawer_open = true;
-                self.active_tab = DrawerTab::Library;
-            }
+            self.active_tab = DrawerTab::Library;
+            self.narrow_show_panel = true;
         }
     }
 
@@ -302,7 +306,6 @@ impl AIzbikApp {
             }
         }
 
-        // Ensure track is in library list
         if !self.library.iter().any(|t| t.path == path) {
             let meta = library::read_track_metadata(&path);
             self.library.push(meta);
@@ -331,12 +334,15 @@ impl AIzbikApp {
             auto_play,
         });
 
-        if let Some(track) = self.current_path.as_ref().and_then(|p| self.library.iter().find(|t| &t.path == p)) {
+        if let Some(track) = self
+            .current_path
+            .as_ref()
+            .and_then(|p| self.library.iter().find(|t| &t.path == p))
+        {
             self.media_keys.set_metadata(track);
         }
         self.media_keys.set_playback(auto_play, true, 0.0);
 
-        // Background cover + stats loader
         let tx_cov = self.bg_tx.clone();
         let p_cov = path.clone();
         thread::spawn(move || {
@@ -360,7 +366,6 @@ impl AIzbikApp {
             });
         });
 
-        // Background lyrics loader
         let tx_lyr = self.bg_tx.clone();
         let p_lyr = path.clone();
         thread::spawn(move || {
@@ -368,7 +373,6 @@ impl AIzbikApp {
             let _ = tx_lyr.send(BgResult::LyricsLoaded { path: p_lyr, lyrics });
         });
 
-        // Background waveform extractor
         let tx_wf = self.bg_tx.clone();
         let p_wf = path;
         thread::spawn(move || {
@@ -399,7 +403,6 @@ impl AIzbikApp {
         if max <= 1 {
             return 0;
         }
-        // Simple xorshift64
         let mut x = self.rng_state;
         x ^= x << 13;
         x ^= x >> 7;
@@ -414,12 +417,11 @@ impl AIzbikApp {
         }
         if auto_advance
             && self.cfg.repeat == RepeatMode::One
-            && let Some(cur) = self.current_path.clone()
+            && self.current_path.is_some()
         {
             self.audio.send(AudioCmd::Seek(0.0));
             self.audio.send(AudioCmd::Play);
             self.media_keys.set_playback(true, true, 0.0);
-            let _ = cur;
             return;
         }
 
@@ -507,15 +509,6 @@ impl AIzbikApp {
         self.config_dirty = true;
     }
 
-    fn set_drawer_open(&mut self, ctx: &egui::Context, open: bool) {
-        if self.drawer_open == open {
-            return;
-        }
-        self.drawer_open = open;
-        let target = if open { EXPANDED_SIZE } else { COMPACT_SIZE };
-        ctx.send_viewport_cmd(ViewportCommand::InnerSize(target));
-    }
-
     fn poll_events(&mut self, ctx: &egui::Context) {
         while let Ok(ev) = self.audio.event_rx.try_recv() {
             match ev {
@@ -536,7 +529,11 @@ impl AIzbikApp {
                                 t.sample_rate = Some(sample_rate);
                             }
                         }
-                        if let Some(track) = self.current_path.as_ref().and_then(|p| self.library.iter().find(|t| &t.path == p)) {
+                        if let Some(track) = self
+                            .current_path
+                            .as_ref()
+                            .and_then(|p| self.library.iter().find(|t| &t.path == p))
+                        {
                             self.media_keys.set_metadata(track);
                         }
                     }
@@ -575,7 +572,6 @@ impl AIzbikApp {
                     let count = tracks.len();
                     self.library = tracks;
                     self.filter_dirty = true;
-                    // Rebuild queue keeping current track if empty or stale
                     if self.queue.is_empty() {
                         self.queue = self.library.iter().map(|t| t.path.clone()).collect();
                     }
@@ -608,7 +604,6 @@ impl AIzbikApp {
             }
         }
 
-        // Sync MPRIS/SMTC state periodically or on play/pause change
         let playing = self.audio.is_playing();
         if playing != self.last_reported_playing
             || self.last_mpris_sync.elapsed() > Duration::from_secs(2)
@@ -644,9 +639,9 @@ impl AIzbikApp {
         let mut mute = false;
         let mut shuffle = false;
         let mut repeat = false;
-        let mut toggle_drawer = false;
         let mut open_tab: Option<DrawerTab> = None;
         let mut focus_search = false;
+        let mut flip_narrow = false;
 
         ctx.input(|i| {
             if i.key_pressed(egui::Key::Space) {
@@ -680,7 +675,7 @@ impl AIzbikApp {
                 open_tab = Some(DrawerTab::Queue);
             }
             if i.key_pressed(egui::Key::Tab) {
-                toggle_drawer = true;
+                flip_narrow = true;
             }
             if i.modifiers.ctrl && i.key_pressed(egui::Key::F) {
                 focus_search = true;
@@ -710,20 +705,16 @@ impl AIzbikApp {
             self.cfg.repeat = self.cfg.repeat.next();
             self.config_dirty = true;
         }
-        if toggle_drawer {
-            self.set_drawer_open(ctx, !self.drawer_open);
+        if flip_narrow {
+            self.narrow_show_panel = !self.narrow_show_panel;
         }
         if let Some(tab) = open_tab {
-            if self.drawer_open && self.active_tab == tab {
-                self.set_drawer_open(ctx, false);
-            } else {
-                self.active_tab = tab;
-                self.set_drawer_open(ctx, true);
-            }
+            self.active_tab = tab;
+            self.narrow_show_panel = true;
         }
         if focus_search {
             self.active_tab = DrawerTab::Library;
-            self.set_drawer_open(ctx, true);
+            self.narrow_show_panel = true;
             self.focus_search = true;
         }
     }
@@ -738,32 +729,180 @@ impl AIzbikApp {
         visuals.window_fill = pal.surface;
         visuals.extreme_bg_color = pal.surface;
         visuals.faint_bg_color = pal.card;
-        visuals.selection.bg_fill = with_alpha(pal.accent, 0.35);
-        visuals.selection.stroke = egui::Stroke::new(1.0, pal.accent);
+        visuals.selection.bg_fill = with_alpha(pal.accent, 0.32);
+        visuals.selection.stroke = Stroke::new(1.0, pal.accent);
         visuals.widgets.inactive.bg_fill = pal.pill;
         visuals.widgets.inactive.weak_bg_fill = pal.pill;
-        visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0, pal.stroke);
-        visuals.widgets.inactive.fg_stroke = egui::Stroke::new(1.0, pal.text);
+        visuals.widgets.inactive.bg_stroke = Stroke::NONE;
+        visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, pal.text);
         visuals.widgets.hovered.bg_fill = pal.pill_on;
         visuals.widgets.hovered.weak_bg_fill = pal.pill_on;
-        visuals.widgets.hovered.fg_stroke = egui::Stroke::new(1.0, pal.text);
         visuals.widgets.active.bg_fill = pal.accent;
-        visuals.widgets.active.fg_stroke = egui::Stroke::new(1.0, pal.on_accent);
-        visuals.widgets.noninteractive.fg_stroke = egui::Stroke::new(1.0, pal.text);
-        visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0, pal.stroke);
+        visuals.widgets.active.fg_stroke = Stroke::new(1.0, pal.on_accent);
+        visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, pal.text);
+        visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, pal.stroke);
         visuals.override_text_color = Some(pal.text);
+        // Subtle rounded scrollbars
+        visuals.widgets.inactive.corner_radius = CornerRadius::same(4);
+        visuals.widgets.hovered.corner_radius = CornerRadius::same(4);
+        visuals.widgets.active.corner_radius = CornerRadius::same(4);
         ctx.set_visuals(visuals);
     }
 
-    fn paint_gradient_bg(&self, painter: &egui::Painter, rect: egui::Rect, pal: &SkinPalette) {
-        let mut mesh = egui::Mesh::default();
-        mesh.colored_vertex(rect.left_top(), pal.bg_top);
-        mesh.colored_vertex(rect.right_top(), pal.bg_top);
-        mesh.colored_vertex(rect.right_bottom(), pal.bg_bottom);
-        mesh.colored_vertex(rect.left_bottom(), pal.bg_bottom);
-        mesh.add_triangle(0, 1, 2);
-        mesh.add_triangle(0, 2, 3);
-        painter.add(mesh);
+    fn handle_player_actions(&mut self, a: PlayerActions) {
+        if a.toggle_play {
+            self.toggle_play();
+        }
+        if a.prev {
+            self.play_prev();
+        }
+        if a.next {
+            self.play_next(false);
+        }
+        if let Some(f) = a.seek_frac {
+            let target = self.current_duration * f as f64;
+            self.audio.send(AudioCmd::Seek(target));
+        }
+        if let Some(v) = a.set_volume {
+            self.apply_volume(v);
+        }
+        if a.toggle_mute {
+            self.toggle_mute();
+        }
+        if a.toggle_shuffle {
+            self.cfg.shuffle = !self.cfg.shuffle;
+            self.config_dirty = true;
+        }
+        if a.cycle_repeat {
+            self.cfg.repeat = self.cfg.repeat.next();
+            self.config_dirty = true;
+        }
+        if a.toggle_favorite
+            && let Some(p) = self.current_path.clone()
+        {
+            self.toggle_favorite(&p);
+        }
+        if a.add_folder {
+            self.add_folder_dialog();
+        }
+        if let Some(skin) = a.set_skin {
+            self.cfg.skin = skin;
+            self.config_dirty = true;
+        }
+    }
+
+    fn handle_panel_actions(&mut self, a: PanelActions) {
+        if let Some(t) = a.set_tab {
+            self.active_tab = t;
+        }
+        if let Some(p) = a.play_track {
+            self.load_track(p, true);
+        }
+        if let Some(idx) = a.play_from_queue
+            && let Some(p) = self.queue.get(idx).cloned()
+        {
+            self.load_track(p, true);
+        }
+        if let Some(idx) = a.remove_from_queue
+            && idx < self.queue.len()
+        {
+            self.queue.remove(idx);
+        }
+        if let Some(idx) = a.move_queue_up
+            && idx > 0
+            && idx < self.queue.len()
+        {
+            self.queue.swap(idx, idx - 1);
+        }
+        if let Some(idx) = a.move_queue_down
+            && idx + 1 < self.queue.len()
+        {
+            self.queue.swap(idx, idx + 1);
+        }
+        if a.clear_queue {
+            self.queue.clear();
+            if let Some(cur) = self.current_path.clone() {
+                self.queue.push(cur);
+            }
+        }
+        if let Some(p) = a.enqueue_track {
+            if !self.queue.contains(&p) {
+                self.queue.push(p);
+                self.show_toast("Добавлено в очередь");
+            } else {
+                self.show_toast("Уже в очереди");
+            }
+        }
+        if let Some(p) = a.toggle_favorite {
+            self.toggle_favorite(&p);
+        }
+        if a.add_folder {
+            self.add_folder_dialog();
+        }
+        if a.add_files {
+            self.add_files_dialog();
+        }
+        if a.rescan {
+            self.trigger_rescan();
+        }
+        if let Some(i) = a.remove_folder
+            && i < self.cfg.folders.len()
+        {
+            self.cfg.folders.remove(i);
+            self.config_dirty = true;
+            self.trigger_rescan();
+        }
+        if let Some(sec) = a.seek_sec {
+            self.audio.send(AudioCmd::Seek(sec));
+        }
+        if a.eq_changed {
+            self.audio.send(AudioCmd::SetEq(self.cfg.eq.clone()));
+        }
+        if a.speed_changed {
+            self.audio.send(AudioCmd::SetSpeed(self.cfg.speed));
+        }
+        if a.config_changed {
+            self.config_dirty = true;
+        }
+        if let Some(name) = a.create_playlist {
+            self.cfg.playlists.push(Playlist {
+                name,
+                tracks: Vec::new(),
+            });
+            self.selected_playlist = Some(self.cfg.playlists.len() - 1);
+            self.config_dirty = true;
+        }
+        if let Some(idx) = a.delete_playlist
+            && idx < self.cfg.playlists.len()
+        {
+            self.cfg.playlists.remove(idx);
+            self.selected_playlist = None;
+            self.config_dirty = true;
+        }
+        if let Some(idx) = a.add_current_to_playlist
+            && let Some(cur) = self.current_path.clone()
+            && let Some(pl) = self.cfg.playlists.get_mut(idx)
+            && !pl.tracks.contains(&cur)
+        {
+            pl.tracks.push(cur);
+            self.config_dirty = true;
+            self.show_toast("Добавлено в плейлист");
+        }
+        if let Some((pl_idx, t_idx)) = a.remove_from_playlist
+            && let Some(pl) = self.cfg.playlists.get_mut(pl_idx)
+            && t_idx < pl.tracks.len()
+        {
+            pl.tracks.remove(t_idx);
+            self.config_dirty = true;
+        }
+        if let Some(idx) = a.play_playlist
+            && let Some(pl) = self.cfg.playlists.get(idx)
+            && !pl.tracks.is_empty()
+        {
+            self.queue = pl.tracks.clone();
+            let first = self.queue[0].clone();
+            self.load_track(first, true);
+        }
     }
 }
 
@@ -773,19 +912,32 @@ impl eframe::App for AIzbikApp {
         self.handle_dropped_files(ctx);
         self.handle_shortcuts(ctx);
 
-        let pal = palette_for(
+        let now = Instant::now();
+        let dt = (now - self.last_frame).as_secs_f32().clamp(0.0, 0.1);
+        self.last_frame = now;
+
+        let target_pal = palette_for(
             self.cfg.skin,
             self.cover_stats,
             self.cfg.yandex_theme,
             self.cfg.dynamic_bg,
         );
+        let lerp_t = (dt * 8.5).clamp(0.0, 1.0);
+        let pal_differs = self.cur_pal.bg != target_pal.bg
+            || self.cur_pal.accent != target_pal.accent
+            || self.cur_pal.surface != target_pal.surface
+            || self.cur_pal.text != target_pal.text;
+        self.cur_pal = SkinPalette::lerp(&self.cur_pal, &target_pal, lerp_t);
+        if pal_differs {
+            ctx.request_repaint();
+        }
+        let pal = self.cur_pal;
         self.apply_theme_visuals(ctx, &pal);
 
         if self.audio.is_playing() {
             ctx.request_repaint_after(Duration::from_millis(33));
         }
 
-        // Periodic config autosave
         if self.config_dirty && self.last_save.elapsed() > Duration::from_secs(2) {
             self.cfg.last_position_sec = self.audio.position_sec();
             library::save_config(&self.cfg);
@@ -800,6 +952,14 @@ impl eframe::App for AIzbikApp {
         let pos_sec = self.audio.position_sec();
         let playing = self.audio.is_playing();
         let live_level = self.audio.level();
+        let glow_color = match self.cfg.skin {
+            crate::model::SkinStyle::Mono => pal.text,
+            crate::model::SkinStyle::SoundCloud => pal.accent,
+            crate::model::SkinStyle::Spotify | crate::model::SkinStyle::Yandex => self
+                .cover_stats
+                .map(|s| s.dom)
+                .unwrap_or(pal.accent),
+        };
 
         let cur_lyric_idx = if self.lyrics.synced {
             self.lyrics.index_at((pos_sec.max(0.0) * 1000.0) as u64)
@@ -809,25 +969,93 @@ impl eframe::App for AIzbikApp {
         let lyrics_auto_scroll = cur_lyric_idx != self.last_lyric_idx;
         self.last_lyric_idx = cur_lyric_idx;
 
-        // Drawer panel on the right when open
-        if self.drawer_open {
-            let panel_w = (ctx.screen_rect().width() * 0.52).clamp(340.0, 490.0);
-            let mut panel_act = None;
-            egui::SidePanel::right("aizbik_drawer")
-                .exact_width(panel_w)
-                .resizable(false)
-                .frame(
-                    egui::Frame::NONE
-                        .fill(pal.surface)
-                        .stroke(egui::Stroke::new(1.0, pal.stroke)),
-                )
-                .show(ctx, |ui| {
+        let win_w = ctx.screen_rect().width();
+        let is_wide = win_w >= 740.0;
+
+        let mut player_act = None;
+        let mut panel_act = None;
+
+        egui::CentralPanel::default()
+            .frame(egui::Frame::NONE.fill(pal.bg))
+            .show(ctx, |ui| {
+                let outer_rect = ui.max_rect();
+                let gutter = 12.0;
+
+                if is_wide {
+                    // Calm unified two-pane bento layout (zero window resizing!)
+                    let inner = outer_rect.shrink(gutter);
+                    let player_w = (inner.width() * 0.44).clamp(330.0, 440.0);
+                    let left_rect = egui::Rect::from_min_size(
+                        inner.left_top(),
+                        vec2(player_w, inner.height()),
+                    );
+                    let right_rect = egui::Rect::from_min_max(
+                        pos2(left_rect.right() + gutter, inner.top()),
+                        inner.right_bottom(),
+                    );
+
+                    // Left rounded Now Playing card
+                    ui.painter()
+                        .rect_filled(left_rect, CornerRadius::same(20), pal.surface);
+                    ui.painter().rect_stroke(
+                        left_rect,
+                        CornerRadius::same(20),
+                        Stroke::new(1.0, pal.stroke),
+                        StrokeKind::Inside,
+                    );
+                    let mut left_ui = ui.new_child(
+                        egui::UiBuilder::new()
+                            .max_rect(left_rect)
+                            .layout(egui::Layout::top_down(egui::Align::Center)),
+                    );
+                    let fav = self
+                        .current_path
+                        .as_ref()
+                        .map(|p| self.cfg.favorites.contains(p))
+                        .unwrap_or(false);
+                    let ps = PlayerViewState {
+                        track: self.current_track(),
+                        cover: self.cover_tex.as_ref(),
+                        glow_color,
+                        playing,
+                        position_sec: pos_sec,
+                        duration_sec: self.current_duration,
+                        volume: self.cfg.volume,
+                        muted: self.cfg.muted,
+                        speed: self.cfg.speed,
+                        shuffle: self.cfg.shuffle,
+                        repeat: self.cfg.repeat,
+                        favorite: fav,
+                        eq_enabled: self.cfg.eq.enabled,
+                        skin: self.cfg.skin,
+                        waveform: &self.waveform,
+                        waveform_enabled: self.cfg.waveform_enabled,
+                        show_tech_badge: self.cfg.show_tech_badge,
+                        live_level,
+                    };
+                    left_ui.set_clip_rect(left_rect);
+                    player_act = Some(render_player(&mut left_ui, &pal, &ps));
+
+                    // Right rounded bento panel
+                    ui.painter()
+                        .rect_filled(right_rect, CornerRadius::same(20), pal.surface);
+                    ui.painter().rect_stroke(
+                        right_rect,
+                        CornerRadius::same(20),
+                        Stroke::new(1.0, pal.stroke),
+                        StrokeKind::Inside,
+                    );
+                    let mut right_ui = ui.new_child(
+                        egui::UiBuilder::new()
+                            .max_rect(right_rect)
+                            .layout(egui::Layout::top_down(egui::Align::Min)),
+                    );
+                    right_ui.set_clip_rect(right_rect);
                     let prev_search = self.search_query.clone();
                     let prev_fav = self.only_favorites;
                     let prev_sort = self.sort_order;
                     let focus = std::mem::take(&mut self.focus_search);
-
-                    let mut ps = PanelState {
+                    let mut state = PanelState {
                         tab: self.active_tab,
                         cfg: &mut self.cfg,
                         library: &self.library,
@@ -845,207 +1073,183 @@ impl eframe::App for AIzbikApp {
                         selected_playlist: &mut self.selected_playlist,
                         lyrics_auto_scroll,
                     };
-                    panel_act = Some(render_drawer(ui, &pal, &mut ps));
-
+                    panel_act = Some(render_drawer(&mut right_ui, &pal, &mut state));
                     if self.search_query != prev_search
                         || self.only_favorites != prev_fav
                         || self.sort_order != prev_sort
                     {
                         self.filter_dirty = true;
                     }
-                });
+                } else {
+                    // Narrow responsive mode: single card + bottom switcher pill (no OS jump!)
+                    let switch_h = 46.0;
+                    let card_rect = egui::Rect::from_min_max(
+                        outer_rect.left_top() + vec2(gutter, gutter),
+                        pos2(
+                            outer_rect.right() - gutter,
+                            outer_rect.bottom() - gutter - switch_h,
+                        ),
+                    );
+                    ui.painter()
+                        .rect_filled(card_rect, CornerRadius::same(20), pal.surface);
+                    ui.painter().rect_stroke(
+                        card_rect,
+                        CornerRadius::same(20),
+                        Stroke::new(1.0, pal.stroke),
+                        StrokeKind::Inside,
+                    );
+                    let mut child = ui.new_child(
+                        egui::UiBuilder::new()
+                            .max_rect(card_rect)
+                            .layout(egui::Layout::top_down(egui::Align::Center)),
+                    );
+                    child.set_clip_rect(card_rect);
 
-            if let Some(a) = panel_act {
-                if let Some(t) = a.set_tab {
-                    self.active_tab = t;
-                }
-                if a.close_drawer {
-                    self.set_drawer_open(ctx, false);
-                }
-                if let Some(p) = a.play_track {
-                    self.load_track(p, true);
-                }
-                if let Some(idx) = a.play_from_queue
-                    && let Some(p) = self.queue.get(idx).cloned()
-                {
-                    self.load_track(p, true);
-                }
-                if let Some(idx) = a.remove_from_queue
-                    && idx < self.queue.len()
-                {
-                    self.queue.remove(idx);
-                }
-                if let Some(idx) = a.move_queue_up
-                    && idx > 0
-                    && idx < self.queue.len()
-                {
-                    self.queue.swap(idx, idx - 1);
-                }
-                if let Some(idx) = a.move_queue_down
-                    && idx + 1 < self.queue.len()
-                {
-                    self.queue.swap(idx, idx + 1);
-                }
-                if a.clear_queue {
-                    self.queue.clear();
-                    if let Some(cur) = self.current_path.clone() {
-                        self.queue.push(cur);
-                    }
-                }
-                if let Some(p) = a.enqueue_track {
-                    if !self.queue.contains(&p) {
-                        self.queue.push(p);
-                        self.show_toast("Добавлено в очередь");
+                    if self.narrow_show_panel {
+                        let prev_search = self.search_query.clone();
+                        let prev_fav = self.only_favorites;
+                        let prev_sort = self.sort_order;
+                        let focus = std::mem::take(&mut self.focus_search);
+                        let mut state = PanelState {
+                            tab: self.active_tab,
+                            cfg: &mut self.cfg,
+                            library: &self.library,
+                            filtered_indices: &self.filtered_indices,
+                            queue: &self.queue,
+                            current_track: self.current_path.as_deref(),
+                            position_sec: pos_sec,
+                            lyrics: &self.lyrics,
+                            search_query: &mut self.search_query,
+                            focus_search: focus,
+                            only_favorites: &mut self.only_favorites,
+                            sort_order: &mut self.sort_order,
+                            scanning: self.scanning,
+                            new_playlist_name: &mut self.new_playlist_name,
+                            selected_playlist: &mut self.selected_playlist,
+                            lyrics_auto_scroll,
+                        };
+                        panel_act = Some(render_drawer(&mut child, &pal, &mut state));
+                        if self.search_query != prev_search
+                            || self.only_favorites != prev_fav
+                            || self.sort_order != prev_sort
+                        {
+                            self.filter_dirty = true;
+                        }
                     } else {
-                        self.show_toast("Уже в очереди");
+                        let fav = self
+                            .current_path
+                            .as_ref()
+                            .map(|p| self.cfg.favorites.contains(p))
+                            .unwrap_or(false);
+                        let ps = PlayerViewState {
+                            track: self.current_track(),
+                            cover: self.cover_tex.as_ref(),
+                            glow_color,
+                            playing,
+                            position_sec: pos_sec,
+                            duration_sec: self.current_duration,
+                            volume: self.cfg.volume,
+                            muted: self.cfg.muted,
+                            speed: self.cfg.speed,
+                            shuffle: self.cfg.shuffle,
+                            repeat: self.cfg.repeat,
+                            favorite: fav,
+                            eq_enabled: self.cfg.eq.enabled,
+                            skin: self.cfg.skin,
+                            waveform: &self.waveform,
+                            waveform_enabled: self.cfg.waveform_enabled,
+                            show_tech_badge: self.cfg.show_tech_badge,
+                            live_level,
+                        };
+                        player_act = Some(render_player(&mut child, &pal, &ps));
+                    }
+
+                    // Bottom mode toggle pill
+                    let sw_w = 216.0;
+                    let sw_rect = egui::Rect::from_center_size(
+                        pos2(outer_rect.center().x, outer_rect.bottom() - gutter - 20.0),
+                        vec2(sw_w, 34.0),
+                    );
+                    ui.painter()
+                        .rect_filled(sw_rect, CornerRadius::same(17), pal.surface);
+                    ui.painter().rect_stroke(
+                        sw_rect,
+                        CornerRadius::same(17),
+                        Stroke::new(1.0, pal.stroke),
+                        StrokeKind::Inside,
+                    );
+                    let anim_p = ui.ctx().animate_bool_responsive(
+                        ui.id().with("narrow_sw"),
+                        self.narrow_show_panel,
+                    );
+                    let pill = egui::Rect::from_min_size(
+                        pos2(sw_rect.left() + 3.0 + anim_p * (sw_w * 0.5 - 3.0), sw_rect.top() + 3.0),
+                        vec2(sw_w * 0.5 - 3.0, 28.0),
+                    );
+                    ui.painter().rect_filled(
+                        pill,
+                        CornerRadius::same(14),
+                        with_alpha(pal.accent, 0.20),
+                    );
+                    let labels = [("Плеер", false), ("Панель", true)];
+                    for (i, (label, target)) in labels.into_iter().enumerate() {
+                        let cell = egui::Rect::from_min_size(
+                            pos2(sw_rect.left() + i as f32 * sw_w * 0.5, sw_rect.top()),
+                            vec2(sw_w * 0.5, 34.0),
+                        );
+                        let resp = ui.interact(cell, ui.id().with(("narrow_btn", i)), Sense::click());
+                        if resp.hovered() {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                        ui.painter().text(
+                            cell.center(),
+                            Align2::CENTER_CENTER,
+                            label,
+                            font_med(12.5),
+                            if self.narrow_show_panel == target {
+                                pal.text
+                            } else {
+                                pal.text_2
+                            },
+                        );
+                        if resp.clicked() {
+                            self.narrow_show_panel = target;
+                        }
                     }
                 }
-                if let Some(p) = a.toggle_favorite {
-                    self.toggle_favorite(&p);
-                }
-                if a.add_folder {
-                    self.add_folder_dialog();
-                }
-                if a.add_files {
-                    self.add_files_dialog();
-                }
-                if a.rescan {
-                    self.trigger_rescan();
-                }
-                if let Some(i) = a.remove_folder
-                    && i < self.cfg.folders.len()
-                {
-                    self.cfg.folders.remove(i);
-                    self.config_dirty = true;
-                    self.trigger_rescan();
-                }
-                if let Some(sec) = a.seek_sec {
-                    self.audio.send(AudioCmd::Seek(sec));
-                }
-                if a.eq_changed {
-                    self.audio.send(AudioCmd::SetEq(self.cfg.eq.clone()));
-                }
-                if a.speed_changed {
-                    self.audio.send(AudioCmd::SetSpeed(self.cfg.speed));
-                }
-                if a.config_changed {
-                    self.config_dirty = true;
-                }
-                if let Some(name) = a.create_playlist {
-                    self.cfg.playlists.push(Playlist {
-                        name,
-                        tracks: Vec::new(),
-                    });
-                    self.selected_playlist = Some(self.cfg.playlists.len() - 1);
-                    self.config_dirty = true;
-                }
-                if let Some(idx) = a.delete_playlist
-                    && idx < self.cfg.playlists.len()
-                {
-                    self.cfg.playlists.remove(idx);
-                    self.selected_playlist = None;
-                    self.config_dirty = true;
-                }
-                if let Some(idx) = a.add_current_to_playlist
-                    && let Some(cur) = self.current_path.clone()
-                    && let Some(pl) = self.cfg.playlists.get_mut(idx)
-                    && !pl.tracks.contains(&cur)
-                {
-                    pl.tracks.push(cur);
-                    self.config_dirty = true;
-                    self.show_toast("Добавлено в плейлист");
-                }
-                if let Some((pl_idx, t_idx)) = a.remove_from_playlist
-                    && let Some(pl) = self.cfg.playlists.get_mut(pl_idx)
-                    && t_idx < pl.tracks.len()
-                {
-                    pl.tracks.remove(t_idx);
-                    self.config_dirty = true;
-                }
-                if let Some(idx) = a.play_playlist
-                    && let Some(pl) = self.cfg.playlists.get(idx)
-                    && !pl.tracks.is_empty()
-                {
-                    self.queue = pl.tracks.clone();
-                    let first = self.queue[0].clone();
-                    self.load_track(first, true);
-                }
-            }
-        }
-
-        // Main player central panel
-        let mut p_act = None;
-        egui::CentralPanel::default()
-            .frame(egui::Frame::NONE)
-            .show(ctx, |ui| {
-                let rect = ui.max_rect();
-                self.paint_gradient_bg(ui.painter(), rect, &pal);
-
-                let fav = self
-                    .current_path
-                    .as_ref()
-                    .map(|p| self.cfg.favorites.contains(p))
-                    .unwrap_or(false);
-                let ps = PlayerViewState {
-                    track: self.current_track(),
-                    cover: self.cover_tex.as_ref(),
-                    waveform: &self.waveform,
-                    playing,
-                    position_sec: pos_sec,
-                    duration_sec: self.current_duration,
-                    volume: self.cfg.volume,
-                    muted: self.cfg.muted,
-                    speed: self.cfg.speed,
-                    shuffle: self.cfg.shuffle,
-                    repeat: self.cfg.repeat,
-                    favorite: fav,
-                    eq_enabled: self.cfg.eq.enabled,
-                    skin: self.cfg.skin,
-                    waveform_enabled: self.cfg.waveform_enabled,
-                    show_tech_badge: self.cfg.show_tech_badge,
-                    drawer_open: self.drawer_open,
-                    active_tab: self.active_tab,
-                    live_level,
-                };
-                p_act = Some(render_player(ui, &pal, &ps));
 
                 // Drag-over overlay
                 if ctx.input(|i| !i.raw.hovered_files.is_empty()) {
                     ui.painter().rect_filled(
-                        rect,
+                        outer_rect,
                         CornerRadius::ZERO,
-                        with_alpha(pal.bg, 0.78),
+                        with_alpha(pal.bg, 0.80),
                     );
                     ui.painter().text(
-                        rect.center(),
-                        egui::Align2::CENTER_CENTER,
-                        "Отпусти файлы или папки для воспроизведения",
-                        egui::FontId::proportional(16.0),
+                        outer_rect.center(),
+                        Align2::CENTER_CENTER,
+                        "Отпусти файлы или папки",
+                        font_med(16.0),
                         pal.text,
                     );
                 }
 
-                // Toast notification
+                // Toast
                 if let Some((msg, at)) = self.toast.as_ref() {
-                    if at.elapsed() < Duration::from_secs(3) {
-                        let f = egui::FontId::proportional(12.5);
-                        let g = ui.painter().layout_no_wrap(msg.clone(), f.clone(), pal.text);
+                    if at.elapsed() < Duration::from_secs(2) {
+                        let f = font_reg(12.5);
+                        let g = ui.painter().layout_no_wrap(msg.clone(), f.clone(), Color32::WHITE);
                         let r = egui::Rect::from_center_size(
-                            egui::pos2(rect.center().x, rect.bottom() - 28.0),
-                            egui::vec2(g.size().x + 26.0, 30.0),
+                            pos2(outer_rect.center().x, outer_rect.bottom() - 28.0),
+                            vec2(g.size().x + 28.0, 32.0),
                         );
                         ui.painter().rect_filled(
                             r,
-                            CornerRadius::same(15),
-                            with_alpha(Color32::BLACK, 0.82),
+                            CornerRadius::same(16),
+                            with_alpha(Color32::BLACK, 0.84),
                         );
-                        ui.painter().text(
-                            r.center(),
-                            egui::Align2::CENTER_CENTER,
-                            msg,
-                            f,
-                            Color32::WHITE,
-                        );
+                        ui.painter()
+                            .text(r.center(), Align2::CENTER_CENTER, msg, f, Color32::WHITE);
                         ctx.request_repaint_after(Duration::from_millis(120));
                     } else {
                         self.toast = None;
@@ -1053,62 +1257,11 @@ impl eframe::App for AIzbikApp {
                 }
             });
 
-        if let Some(a) = p_act {
-            if a.toggle_play {
-                self.toggle_play();
-            }
-            if a.prev {
-                self.play_prev();
-            }
-            if a.next {
-                self.play_next(false);
-            }
-            if let Some(f) = a.seek_frac {
-                let target = self.current_duration * f as f64;
-                self.audio.send(AudioCmd::Seek(target));
-            }
-            if let Some(v) = a.set_volume {
-                self.apply_volume(v);
-            }
-            if a.toggle_mute {
-                self.toggle_mute();
-            }
-            if a.toggle_shuffle {
-                self.cfg.shuffle = !self.cfg.shuffle;
-                self.config_dirty = true;
-            }
-            if a.cycle_repeat {
-                self.cfg.repeat = self.cfg.repeat.next();
-                self.config_dirty = true;
-            }
-            if a.toggle_favorite
-                && let Some(p) = self.current_path.clone()
-            {
-                self.toggle_favorite(&p);
-            }
-            if a.toggle_drawer {
-                self.set_drawer_open(ctx, !self.drawer_open);
-            }
-            if let Some(tab) = a.open_tab {
-                if self.drawer_open && self.active_tab == tab {
-                    self.set_drawer_open(ctx, false);
-                } else {
-                    self.active_tab = tab;
-                    self.set_drawer_open(ctx, true);
-                }
-            }
-            if a.add_folder {
-                self.add_folder_dialog();
-            }
-            if a.cycle_skin {
-                let idx = SkinStyle::ALL
-                    .iter()
-                    .position(|&s| s == self.cfg.skin)
-                    .unwrap_or(0);
-                self.cfg.skin = SkinStyle::ALL[(idx + 1) % SkinStyle::ALL.len()];
-                self.config_dirty = true;
-                self.show_toast(format!("Скин: {}", self.cfg.skin.label()));
-            }
+        if let Some(a) = player_act {
+            self.handle_player_actions(a);
+        }
+        if let Some(a) = panel_act {
+            self.handle_panel_actions(a);
         }
     }
 

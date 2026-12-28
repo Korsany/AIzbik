@@ -1,8 +1,8 @@
 use crate::model::format_time;
 use crate::theme::{SkinPalette, mix, with_alpha};
 use egui::{
-    Align2, Color32, CornerRadius, FontId, Painter, Pos2, Rect, Response, Sense, Stroke,
-    StrokeKind, TextureHandle, Ui, Vec2, pos2, vec2,
+    Align2, Color32, CornerRadius, FontFamily, FontId, Mesh, Painter, Pos2, Rect, Response, Sense,
+    Shape, Stroke, StrokeKind, TextureHandle, Ui, Vec2, epaint::Vertex, pos2, vec2,
 };
 
 #[derive(Clone, Copy)]
@@ -31,7 +31,51 @@ pub enum IconKind {
     Trash,
     ChevronUp,
     ChevronDown,
-    PanelRight,
+    Search,
+}
+
+pub fn font_reg(size: f32) -> FontId {
+    FontId::proportional(size)
+}
+
+pub fn font_med(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name("medium".into()))
+}
+
+pub fn font_bold(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name("bold".into()))
+}
+
+pub fn font_mono(size: f32) -> FontId {
+    FontId::monospace(size)
+}
+
+fn cubic_points(p0: Pos2, p1: Pos2, p2: Pos2, p3: Pos2, steps: usize) -> Vec<Pos2> {
+    let mut out = Vec::with_capacity(steps);
+    for i in 1..=steps {
+        let t = i as f32 / steps as f32;
+        let u = 1.0 - t;
+        let x = u * u * u * p0.x
+            + 3.0 * u * u * t * p1.x
+            + 3.0 * u * t * t * p2.x
+            + t * t * t * p3.x;
+        let y = u * u * u * p0.y
+            + 3.0 * u * u * t * p1.y
+            + 3.0 * u * t * t * p2.y
+            + t * t * t * p3.y;
+        out.push(pos2(x, y));
+    }
+    out
+}
+
+fn draw_polyline_round(painter: &Painter, pts: Vec<Pos2>, stroke: Stroke) {
+    if pts.len() < 2 {
+        return;
+    }
+    let r = stroke.width * 0.5;
+    painter.add(Shape::line(pts.clone(), stroke));
+    painter.circle_filled(pts[0], r, stroke.color);
+    painter.circle_filled(*pts.last().unwrap(), r, stroke.color);
 }
 
 pub fn draw_logo_wave(painter: &Painter, rect: Rect, color: Color32, level: f32, stroke_w: f32) {
@@ -39,268 +83,300 @@ pub fn draw_logo_wave(painter: &Painter, rect: Rect, color: Color32, level: f32,
     let h = rect.height();
     let ox = rect.left();
     let oy = rect.top();
-    let amp = 1.0 + level.clamp(0.0, 1.0) * 0.22;
+    let amp = 1.0 + level.clamp(0.0, 1.0) * 0.25;
     let map = |nx: f32, ny: f32| -> Pos2 {
         let dy = (ny - 54.0) * amp;
         pos2(ox + (nx / 108.0) * w, oy + ((54.0 + dy) / 108.0) * h)
     };
     let pts = vec![
-        map(16.0, 54.0),
-        map(31.0, 54.0),
-        map(42.0, 70.0),
-        map(54.0, 28.0),
-        map(66.0, 64.0),
-        map(75.0, 54.0),
-        map(92.0, 54.0),
+        map(14.0, 54.0),
+        map(30.0, 54.0),
+        map(42.0, 72.0),
+        map(54.0, 26.0),
+        map(66.0, 65.0),
+        map(76.0, 54.0),
+        map(94.0, 54.0),
     ];
-    let stroke = Stroke::new(stroke_w, color);
-    for seg in pts.windows(2) {
-        painter.line_segment([seg[0], seg[1]], stroke);
-    }
-    // Round caps by drawing tiny circles at endpoints and vertices
     let r = stroke_w * 0.5;
+    painter.add(Shape::line(pts.clone(), Stroke::new(stroke_w, color)));
     for p in pts {
         painter.circle_filled(p, r, color);
     }
 }
 
+/// Crisp cubic-Bezier vector icon painter based on Alisound's 24×24 viewBox paths.
 pub fn draw_icon(painter: &Painter, center: Pos2, size: f32, kind: IconKind, color: Color32) {
-    let r = size * 0.5;
-    let s = Stroke::new((size * 0.095).clamp(1.3, 2.2), color);
-    let p = |x: f32, y: f32| pos2(center.x + x * r, center.y + y * r);
+    let sc = size / 24.0;
+    let ox = center.x - 12.0 * sc;
+    let oy = center.y - 12.0 * sc;
+    let pt = |x: f32, y: f32| pos2(ox + x * sc, oy + y * sc);
+    let sw = (1.9 * sc).clamp(1.25, 2.3);
+    let s = Stroke::new(sw, color);
 
     match kind {
         IconKind::Play => {
-            let pts = vec![p(-0.42, -0.62), p(0.62, 0.0), p(-0.42, 0.62)];
-            painter.add(egui::Shape::convex_polygon(pts, color, Stroke::NONE));
+            painter.add(Shape::convex_polygon(
+                vec![pt(7.2, 4.4), pt(20.0, 12.0), pt(7.2, 19.6)],
+                color,
+                Stroke::NONE,
+            ));
         }
         IconKind::Pause => {
-            let bw = r * 0.34;
-            let bh = r * 1.18;
-            let gap = r * 0.24;
-            let cr = CornerRadius::same((bw * 0.35).max(1.0) as u8);
-            painter.rect_filled(
-                Rect::from_center_size(pos2(center.x - gap - bw * 0.5, center.y), vec2(bw, bh)),
-                cr,
+            let cr = CornerRadius::same((1.6 * sc).max(1.0) as u8);
+            painter.rect_filled(Rect::from_min_max(pt(6.2, 4.6), pt(10.0, 19.4)), cr, color);
+            painter.rect_filled(Rect::from_min_max(pt(14.0, 4.6), pt(17.8, 19.4)), cr, color);
+        }
+        IconKind::Next => {
+            painter.add(Shape::convex_polygon(
+                vec![pt(5.5, 4.6), pt(16.2, 12.0), pt(5.5, 19.4)],
                 color,
-            );
+                Stroke::NONE,
+            ));
             painter.rect_filled(
-                Rect::from_center_size(pos2(center.x + gap + bw * 0.5, center.y), vec2(bw, bh)),
-                cr,
+                Rect::from_min_max(pt(16.9, 4.6), pt(19.3, 19.4)),
+                CornerRadius::same(1),
                 color,
             );
         }
         IconKind::Prev => {
-            let bw = r * 0.22;
+            painter.add(Shape::convex_polygon(
+                vec![pt(18.5, 4.6), pt(7.8, 12.0), pt(18.5, 19.4)],
+                color,
+                Stroke::NONE,
+            ));
             painter.rect_filled(
-                Rect::from_center_size(p(-0.56, 0.0), vec2(bw, r * 1.08)),
+                Rect::from_min_max(pt(4.7, 4.6), pt(7.1, 19.4)),
                 CornerRadius::same(1),
                 color,
             );
-            let pts = vec![p(0.58, -0.54), p(-0.34, 0.0), p(0.58, 0.54)];
-            painter.add(egui::Shape::convex_polygon(pts, color, Stroke::NONE));
-        }
-        IconKind::Next => {
-            let bw = r * 0.22;
-            painter.rect_filled(
-                Rect::from_center_size(p(0.56, 0.0), vec2(bw, r * 1.08)),
-                CornerRadius::same(1),
-                color,
-            );
-            let pts = vec![p(-0.58, -0.54), p(0.34, 0.0), p(-0.58, 0.54)];
-            painter.add(egui::Shape::convex_polygon(pts, color, Stroke::NONE));
         }
         IconKind::Shuffle => {
-            painter.line_segment([p(-0.75, 0.42), p(-0.22, 0.42)], s);
-            painter.line_segment([p(-0.22, 0.42), p(0.28, -0.42)], s);
-            painter.line_segment([p(0.28, -0.42), p(0.75, -0.42)], s);
-            painter.line_segment([p(-0.75, -0.42), p(-0.26, -0.42)], s);
-            painter.line_segment([p(0.24, 0.42), p(0.75, 0.42)], s);
-            painter.line_segment([p(-0.26, -0.42), p(-0.08, -0.14)], s);
-            painter.line_segment([p(0.08, 0.14), p(0.24, 0.42)], s);
-            // Arrowheads
-            painter.line_segment([p(0.52, -0.66), p(0.76, -0.42)], s);
-            painter.line_segment([p(0.52, -0.18), p(0.76, -0.42)], s);
-            painter.line_segment([p(0.52, 0.18), p(0.76, 0.42)], s);
-            painter.line_segment([p(0.52, 0.66), p(0.76, 0.42)], s);
+            // Exact smooth S-curves from Alisound Icons.kt
+            let mut p1 = vec![pt(3.0, 7.0), pt(6.0, 7.0)];
+            p1.extend(cubic_points(pt(6.0, 7.0), pt(9.4, 7.0), pt(10.6, 9.4), pt(12.0, 12.0), 10));
+            p1.extend(cubic_points(pt(12.0, 12.0), pt(13.4, 14.6), pt(14.6, 17.0), pt(18.0, 17.0), 10));
+            p1.push(pt(20.6, 17.0));
+            draw_polyline_round(painter, p1, s);
+            draw_polyline_round(painter, vec![pt(18.2, 14.4), pt(20.8, 17.0), pt(18.2, 19.6)], s);
+
+            let mut p2 = vec![pt(3.0, 17.0), pt(6.0, 17.0)];
+            p2.extend(cubic_points(pt(6.0, 17.0), pt(8.0, 17.0), pt(9.2, 16.2), pt(10.2, 14.9), 8));
+            draw_polyline_round(painter, p2, s);
+
+            let mut p3 = vec![pt(13.8, 9.1)];
+            p3.extend(cubic_points(pt(13.8, 9.1), pt(14.8, 7.8), pt(16.0, 7.0), pt(18.0, 7.0), 8));
+            p3.push(pt(20.6, 7.0));
+            draw_polyline_round(painter, p3, s);
+            draw_polyline_round(painter, vec![pt(18.2, 4.4), pt(20.8, 7.0), pt(18.2, 9.6)], s);
         }
         IconKind::Repeat | IconKind::RepeatOne => {
-            let rect = Rect::from_min_max(p(-0.72, -0.45), p(0.72, 0.45));
-            painter.line_segment([pos2(rect.left() + r * 0.25, rect.top()), rect.right_top()], s);
-            painter.line_segment([rect.left_bottom(), pos2(rect.right() - r * 0.25, rect.bottom())], s);
-            painter.line_segment(
-                [rect.left_top() + vec2(0.0, r * 0.25), rect.left_bottom() - vec2(0.0, r * 0.0)],
-                s,
-            );
-            painter.line_segment(
-                [rect.left_top() + vec2(0.0, r * 0.25), pos2(rect.left() + r * 0.25, rect.top())],
-                s,
-            );
-            painter.line_segment(
-                [rect.right_top(), rect.right_bottom() - vec2(0.0, r * 0.25)],
-                s,
-            );
-            painter.line_segment(
-                [rect.right_bottom() - vec2(0.0, r * 0.25), pos2(rect.right() - r * 0.25, rect.bottom())],
-                s,
-            );
-            // Arrows
-            painter.line_segment([p(0.52, -0.67), p(0.75, -0.45)], s);
-            painter.line_segment([p(0.52, -0.23), p(0.75, -0.45)], s);
-            painter.line_segment([p(-0.52, 0.67), p(-0.75, 0.45)], s);
-            painter.line_segment([p(-0.52, 0.23), p(-0.75, 0.45)], s);
+            let mut top = vec![pt(4.0, 11.2), pt(4.0, 9.6)];
+            top.extend(cubic_points(pt(4.0, 9.6), pt(4.0, 7.6), pt(5.6, 6.0), pt(7.6, 6.0), 8));
+            top.push(pt(19.2, 6.0));
+            draw_polyline_round(painter, top, s);
+            draw_polyline_round(painter, vec![pt(16.6, 3.4), pt(19.2, 6.0), pt(16.6, 8.6)], s);
+
+            let mut bot = vec![pt(20.0, 12.8), pt(20.0, 14.4)];
+            bot.extend(cubic_points(pt(20.0, 14.4), pt(20.0, 16.4), pt(18.4, 18.0), pt(16.4, 18.0), 8));
+            bot.push(pt(4.8, 18.0));
+            draw_polyline_round(painter, bot, s);
+            draw_polyline_round(painter, vec![pt(7.4, 15.4), pt(4.8, 18.0), pt(7.4, 20.6)], s);
+
             if matches!(kind, IconKind::RepeatOne) {
-                painter.text(
-                    center,
-                    Align2::CENTER_CENTER,
-                    "1",
-                    FontId::proportional((size * 0.42).max(8.0)),
-                    color,
+                draw_polyline_round(
+                    painter,
+                    vec![pt(10.6, 10.6), pt(12.4, 9.5), pt(12.4, 14.7)],
+                    Stroke::new((1.7 * sc).max(1.2), color),
                 );
             }
         }
         IconKind::Heart | IconKind::HeartFilled => {
-            let mut pts = Vec::with_capacity(28);
-            for i in 0..28 {
-                let t = (i as f32 / 28.0) * std::f32::consts::TAU;
-                let x = 16.0 * t.sin().powi(3);
-                let y = -(13.0 * t.cos()
-                    - 5.0 * (2.0 * t).cos()
-                    - 2.0 * (3.0 * t).cos()
-                    - (4.0 * t).cos());
-                pts.push(pos2(center.x + (x / 20.0) * r, center.y + ((y + 1.5) / 20.0) * r));
-            }
+            let mut pts = Vec::with_capacity(48);
+            pts.push(pt(12.0, 20.3));
+            pts.extend(cubic_points(pt(12.0, 20.3), pt(12.0, 20.3), pt(3.2, 14.6), pt(3.2, 8.9), 10));
+            pts.extend(cubic_points(pt(3.2, 8.9), pt(3.2, 6.1), pt(5.4, 4.2), pt(7.9, 4.2), 8));
+            pts.extend(cubic_points(pt(7.9, 4.2), pt(9.6, 4.2), pt(11.1, 5.1), pt(12.0, 6.5), 6));
+            pts.extend(cubic_points(pt(12.0, 6.5), pt(12.9, 5.1), pt(14.4, 4.2), pt(16.1, 4.2), 6));
+            pts.extend(cubic_points(pt(16.1, 4.2), pt(18.6, 4.2), pt(20.8, 6.1), pt(20.8, 8.9), 8));
+            pts.extend(cubic_points(pt(20.8, 8.9), pt(20.8, 14.6), pt(12.0, 20.3), pt(12.0, 20.3), 10));
             if matches!(kind, IconKind::HeartFilled) {
-                painter.add(egui::Shape::closed_line(pts.clone(), Stroke::new(1.2, color)));
-                // Simple fan fill via convex-ish path approximation using two circles + triangle
-                painter.circle_filled(p(-0.34, -0.22), r * 0.38, color);
-                painter.circle_filled(p(0.34, -0.22), r * 0.38, color);
-                painter.add(egui::Shape::convex_polygon(
-                    vec![p(-0.69, -0.06), p(0.69, -0.06), p(0.0, 0.68)],
+                // Smooth fan mesh fill centered inside the heart
+                let mut mesh = Mesh::default();
+                let hub = pt(12.0, 11.4);
+                mesh.vertices.push(Vertex {
+                    pos: hub,
+                    uv: pos2(0.0, 0.0),
                     color,
-                    Stroke::NONE,
-                ));
+                });
+                for &p in &pts {
+                    mesh.vertices.push(Vertex {
+                        pos: p,
+                        uv: pos2(0.0, 0.0),
+                        color,
+                    });
+                }
+                for i in 1..(pts.len() as u32) {
+                    mesh.add_triangle(0, i, i + 1);
+                }
+                mesh.add_triangle(0, pts.len() as u32, 1);
+                painter.add(Shape::mesh(mesh));
             } else {
-                painter.add(egui::Shape::closed_line(pts, s));
+                painter.add(Shape::closed_line(pts, s));
             }
         }
         IconKind::Volume | IconKind::VolumeLow | IconKind::Muted => {
-            let cone = vec![
-                p(-0.72, -0.24),
-                p(-0.38, -0.24),
-                p(-0.02, -0.58),
-                p(-0.02, 0.58),
-                p(-0.38, 0.24),
-                p(-0.72, 0.24),
-            ];
-            painter.add(egui::Shape::convex_polygon(cone, color, Stroke::NONE));
+            painter.add(Shape::convex_polygon(
+                vec![
+                    pt(3.5, 9.0),
+                    pt(7.8, 9.0),
+                    pt(12.2, 5.0),
+                    pt(12.2, 19.0),
+                    pt(7.8, 15.0),
+                    pt(3.5, 15.0),
+                ],
+                color,
+                Stroke::NONE,
+            ));
             if matches!(kind, IconKind::Muted) {
-                painter.line_segment([p(0.24, -0.28), p(0.72, 0.28)], s);
-                painter.line_segment([p(0.72, -0.28), p(0.24, 0.28)], s);
+                draw_polyline_round(painter, vec![pt(15.5, 9.0), pt(20.5, 15.0)], s);
+                draw_polyline_round(painter, vec![pt(20.5, 9.0), pt(15.5, 15.0)], s);
             } else {
-                painter.line_segment([p(0.24, -0.25), p(0.34, 0.0)], s);
-                painter.line_segment([p(0.34, 0.0), p(0.24, 0.25)], s);
+                let wave1 = cubic_points(pt(15.2, 8.6), pt(16.8, 10.2), pt(16.8, 13.8), pt(15.2, 15.4), 8);
+                let mut w1 = vec![pt(15.2, 8.6)];
+                w1.extend(wave1);
+                draw_polyline_round(painter, w1, s);
                 if matches!(kind, IconKind::Volume) {
-                    painter.line_segment([p(0.48, -0.48), p(0.68, 0.0)], s);
-                    painter.line_segment([p(0.68, 0.0), p(0.48, 0.48)], s);
+                    let wave2 = cubic_points(pt(17.8, 5.8), pt(21.4, 9.2), pt(21.4, 14.8), pt(17.8, 18.2), 10);
+                    let mut w2 = vec![pt(17.8, 5.8)];
+                    w2.extend(wave2);
+                    draw_polyline_round(painter, w2, s);
                 }
             }
         }
         IconKind::Library => {
-            for i in -1..=1 {
-                let y = i as f32 * 0.46;
-                painter.line_segment([p(-0.68, y), p(0.68, y)], s);
-            }
+            draw_polyline_round(painter, vec![pt(4.5, 6.5), pt(19.5, 6.5)], s);
+            draw_polyline_round(painter, vec![pt(4.5, 12.0), pt(19.5, 12.0)], s);
+            draw_polyline_round(painter, vec![pt(4.5, 17.5), pt(19.5, 17.5)], s);
         }
         IconKind::Queue => {
-            painter.line_segment([p(-0.70, -0.44), p(0.70, -0.44)], s);
-            painter.line_segment([p(-0.70, 0.0), p(0.24, 0.0)], s);
-            painter.line_segment([p(-0.70, 0.44), p(0.24, 0.44)], s);
-            painter.add(egui::Shape::convex_polygon(
-                vec![p(0.42, 0.0), p(0.76, 0.24), p(0.42, 0.48)],
+            draw_polyline_round(painter, vec![pt(4.0, 6.5), pt(20.0, 6.5)], s);
+            draw_polyline_round(painter, vec![pt(4.0, 12.0), pt(13.5, 12.0)], s);
+            draw_polyline_round(painter, vec![pt(4.0, 17.5), pt(13.5, 17.5)], s);
+            painter.add(Shape::convex_polygon(
+                vec![pt(16.0, 11.4), pt(20.6, 14.7), pt(16.0, 18.0)],
                 color,
                 Stroke::NONE,
             ));
         }
         IconKind::Lyrics => {
-            let rect = Rect::from_min_max(p(-0.68, -0.58), p(0.68, 0.36));
-            painter.rect_stroke(rect, CornerRadius::same(3), s, StrokeKind::Inside);
-            painter.line_segment([p(-0.42, -0.24), p(0.42, -0.24)], s);
-            painter.line_segment([p(-0.42, 0.06), p(0.18, 0.06)], s);
-            painter.line_segment([p(-0.22, 0.36), p(-0.42, 0.66)], s);
-            painter.line_segment([p(-0.42, 0.66), p(0.06, 0.36)], s);
+            let rect = Rect::from_min_max(pt(4.0, 4.5), pt(20.0, 16.0));
+            painter.rect_stroke(rect, CornerRadius::same((3.0 * sc) as u8), s, StrokeKind::Inside);
+            draw_polyline_round(painter, vec![pt(7.5, 8.6), pt(16.5, 8.6)], s);
+            draw_polyline_round(painter, vec![pt(7.5, 12.2), pt(13.5, 12.2)], s);
+            draw_polyline_round(painter, vec![pt(9.0, 16.0), pt(7.0, 19.8), pt(12.2, 16.0)], s);
         }
         IconKind::Sliders => {
-            let xs = [-0.46, 0.0, 0.46];
-            let ys = [-0.20, 0.25, -0.35];
-            for (x, y) in xs.into_iter().zip(ys) {
-                painter.line_segment([p(x, -0.68), p(x, 0.68)], s);
-                painter.circle_filled(p(x, y), r * 0.20, color);
+            for (x, y) in [(6.5, 9.5), (12.0, 14.8), (17.5, 8.2)] {
+                draw_polyline_round(painter, vec![pt(x, 4.2), pt(x, 19.8)], s);
+                painter.circle_filled(pt(x, y), 2.3 * sc, color);
             }
         }
         IconKind::Playlist => {
-            painter.line_segment([p(-0.68, -0.44), p(0.32, -0.44)], s);
-            painter.line_segment([p(-0.68, 0.0), p(0.32, 0.0)], s);
-            painter.line_segment([p(-0.68, 0.44), p(0.02, 0.44)], s);
-            painter.line_segment([p(0.44, 0.14), p(0.44, 0.68)], s);
-            painter.line_segment([p(0.17, 0.41), p(0.71, 0.41)], s);
+            draw_polyline_round(painter, vec![pt(4.0, 6.5), pt(15.5, 6.5)], s);
+            draw_polyline_round(painter, vec![pt(4.0, 12.0), pt(15.5, 12.0)], s);
+            draw_polyline_round(painter, vec![pt(4.0, 17.5), pt(11.5, 17.5)], s);
+            draw_polyline_round(painter, vec![pt(17.5, 13.0), pt(17.5, 20.0)], s);
+            draw_polyline_round(painter, vec![pt(14.0, 16.5), pt(21.0, 16.5)], s);
         }
         IconKind::FolderPlus => {
             let pts = vec![
-                p(-0.72, -0.50),
-                p(-0.18, -0.50),
-                p(0.0, -0.30),
-                p(0.72, -0.30),
-                p(0.72, 0.56),
-                p(-0.72, 0.56),
+                pt(3.5, 6.2),
+                pt(9.8, 6.2),
+                pt(11.8, 8.6),
+                pt(20.5, 8.6),
+                pt(20.5, 18.6),
+                pt(3.5, 18.6),
             ];
-            painter.add(egui::Shape::closed_line(pts, s));
-            painter.line_segment([p(0.0, -0.06), p(0.0, 0.34)], s);
-            painter.line_segment([p(-0.20, 0.14), p(0.20, 0.14)], s);
+            painter.add(Shape::closed_line(pts, s));
+            draw_polyline_round(painter, vec![pt(12.0, 11.4), pt(12.0, 16.2)], s);
+            draw_polyline_round(painter, vec![pt(9.6, 13.8), pt(14.4, 13.8)], s);
         }
         IconKind::Refresh => {
-            let rad = r * 0.58;
-            let mut pts = Vec::new();
-            for i in 0..=18 {
-                let a = -0.3 + (i as f32 / 18.0) * std::f32::consts::PI * 1.65;
-                pts.push(pos2(center.x + a.cos() * rad, center.y + a.sin() * rad));
+            let c = pt(12.0, 12.0);
+            let rad = 7.4 * sc;
+            let mut pts = Vec::with_capacity(22);
+            for i in 0..=20 {
+                let a = -0.35 + (i as f32 / 20.0) * std::f32::consts::PI * 1.62;
+                pts.push(pos2(c.x + a.cos() * rad, c.y + a.sin() * rad));
             }
-            painter.add(egui::Shape::line(pts.clone(), s));
+            draw_polyline_round(painter, pts.clone(), s);
             if let Some(&end) = pts.last() {
-                painter.line_segment([end, end + vec2(-r * 0.24, -r * 0.18)], s);
-                painter.line_segment([end, end + vec2(-r * 0.05, r * 0.28)], s);
+                draw_polyline_round(
+                    painter,
+                    vec![end + vec2(-3.2 * sc, -1.6 * sc), end, end + vec2(-0.2 * sc, 3.4 * sc)],
+                    s,
+                );
             }
         }
         IconKind::Close => {
-            painter.line_segment([p(-0.48, -0.48), p(0.48, 0.48)], s);
-            painter.line_segment([p(0.48, -0.48), p(-0.48, 0.48)], s);
+            draw_polyline_round(painter, vec![pt(6.2, 6.2), pt(17.8, 17.8)], s);
+            draw_polyline_round(painter, vec![pt(17.8, 6.2), pt(6.2, 17.8)], s);
         }
         IconKind::Plus => {
-            painter.line_segment([p(0.0, -0.56), p(0.0, 0.56)], s);
-            painter.line_segment([p(-0.56, 0.0), p(0.56, 0.0)], s);
+            draw_polyline_round(painter, vec![pt(12.0, 5.0), pt(12.0, 19.0)], s);
+            draw_polyline_round(painter, vec![pt(5.0, 12.0), pt(19.0, 12.0)], s);
         }
         IconKind::Trash => {
-            painter.line_segment([p(-0.62, -0.38), p(0.62, -0.38)], s);
-            painter.line_segment([p(-0.22, -0.58), p(0.22, -0.58)], s);
-            let body = Rect::from_min_max(p(-0.46, -0.36), p(0.46, 0.62));
-            painter.rect_stroke(body, CornerRadius::same(2), s, StrokeKind::Inside);
-            painter.line_segment([p(-0.16, -0.10), p(-0.16, 0.36)], s);
-            painter.line_segment([p(0.16, -0.10), p(0.16, 0.36)], s);
+            draw_polyline_round(painter, vec![pt(4.5, 7.2), pt(19.5, 7.2)], s);
+            draw_polyline_round(painter, vec![pt(9.2, 4.5), pt(14.8, 4.5)], s);
+            let body = Rect::from_min_max(pt(6.4, 7.4), pt(17.6, 19.6));
+            painter.rect_stroke(body, CornerRadius::same((2.0 * sc) as u8), s, StrokeKind::Inside);
+            draw_polyline_round(painter, vec![pt(10.0, 10.6), pt(10.0, 16.4)], s);
+            draw_polyline_round(painter, vec![pt(14.0, 10.6), pt(14.0, 16.4)], s);
         }
         IconKind::ChevronUp => {
-            painter.line_segment([p(-0.48, 0.22), p(0.0, -0.26)], s);
-            painter.line_segment([p(0.0, -0.26), p(0.48, 0.22)], s);
+            draw_polyline_round(painter, vec![pt(6.5, 14.5), pt(12.0, 9.0), pt(17.5, 14.5)], s);
         }
         IconKind::ChevronDown => {
-            painter.line_segment([p(-0.48, -0.22), p(0.0, 0.26)], s);
-            painter.line_segment([p(0.0, 0.26), p(0.48, -0.22)], s);
+            draw_polyline_round(painter, vec![pt(6.5, 9.5), pt(12.0, 15.0), pt(17.5, 9.5)], s);
         }
-        IconKind::PanelRight => {
-            let rect = Rect::from_min_max(p(-0.72, -0.56), p(0.72, 0.56));
-            painter.rect_stroke(rect, CornerRadius::same(3), s, StrokeKind::Inside);
-            painter.line_segment([p(0.20, -0.56), p(0.20, 0.56)], s);
+        IconKind::Search => {
+            painter.circle_stroke(pt(10.6, 10.6), 5.6 * sc, s);
+            draw_polyline_round(painter, vec![pt(14.9, 14.9), pt(19.4, 19.4)], s);
         }
     }
+}
+
+/// Paints a smooth radial ambient glow halo using a triangle fan mesh.
+pub fn paint_radial_glow(
+    painter: &Painter,
+    center: Pos2,
+    radius: f32,
+    color: Color32,
+    alpha: f32,
+) {
+    let steps = 40;
+    let mut mesh = Mesh::default();
+    let inner = with_alpha(color, alpha);
+    let outer = with_alpha(color, 0.0);
+    mesh.vertices.push(Vertex {
+        pos: center,
+        uv: pos2(0.0, 0.0),
+        color: inner,
+    });
+    for i in 0..steps {
+        let a = (i as f32 / steps as f32) * std::f32::consts::TAU;
+        mesh.vertices.push(Vertex {
+            pos: pos2(center.x + a.cos() * radius, center.y + a.sin() * radius),
+            uv: pos2(0.0, 0.0),
+            color: outer,
+        });
+    }
+    for i in 1..steps {
+        mesh.add_triangle(0, i as u32, (i + 1) as u32);
+    }
+    mesh.add_triangle(0, steps as u32, 1);
+    painter.add(Shape::mesh(mesh));
 }
 
 pub fn icon_button(
@@ -313,16 +389,28 @@ pub fn icon_button(
     tooltip: &str,
 ) -> Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(btn_size), Sense::click());
+    let hover_t = ui
+        .ctx()
+        .animate_bool_responsive(resp.id.with("hov"), resp.hovered());
     if resp.hovered() {
-        ui.painter().circle_filled(rect.center(), btn_size * 0.5, hover_bg);
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
+    if hover_t > 0.01 {
+        let bg = with_alpha(hover_bg, (hover_bg.a() as f32 / 255.0) * hover_t);
+        ui.painter()
+            .circle_filled(rect.center(), btn_size * 0.5, bg);
+    }
+    let scale = if resp.is_pointer_button_down_on() {
+        0.90
+    } else {
+        1.0
+    };
     let tint = if resp.is_pointer_button_down_on() {
-        with_alpha(color, 0.65)
+        with_alpha(color, 0.72)
     } else {
         color
     };
-    draw_icon(ui.painter(), rect.center(), icon_size, kind, tint);
+    draw_icon(ui.painter(), rect.center(), icon_size * scale, kind, tint);
     if !tooltip.is_empty() {
         resp.on_hover_text(tooltip)
     } else {
@@ -338,19 +426,25 @@ pub fn play_circle_button(
     fg: Color32,
 ) -> Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(diameter), Sense::click());
-    let scale = if resp.is_pointer_button_down_on() {
-        0.94
-    } else if resp.hovered() {
-        1.04
-    } else {
-        1.0
-    };
+    let hover_t = ui
+        .ctx()
+        .animate_bool_responsive(resp.id.with("play_hov"), resp.hovered());
+    let down_t = ui
+        .ctx()
+        .animate_bool_responsive(resp.id.with("play_dn"), resp.is_pointer_button_down_on());
     if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
+    let scale = 1.0 + hover_t * 0.055 - down_t * 0.09;
     let rad = diameter * 0.5 * scale;
-    ui.painter()
-        .circle_filled(rect.center() + vec2(0.0, 2.0), rad, with_alpha(Color32::BLACK, 0.22));
+    // Soft ambient drop shadow
+    paint_radial_glow(
+        ui.painter(),
+        rect.center() + vec2(0.0, 5.0),
+        rad * 1.45,
+        Color32::BLACK,
+        0.28,
+    );
     ui.painter().circle_filled(rect.center(), rad, bg);
     let icon_offset = if playing {
         Vec2::ZERO
@@ -371,37 +465,169 @@ pub fn play_circle_button(
     resp
 }
 
-pub fn pill_button(
-    ui: &mut Ui,
-    label: &str,
-    active: bool,
-    pal: &SkinPalette,
-) -> Response {
-    let font = FontId::proportional(12.5);
-    let galley = ui.painter().layout_no_wrap(label.to_string(), font.clone(), pal.text);
-    let desired = vec2(galley.size().x + 22.0, 28.0);
+pub fn pill_button(ui: &mut Ui, label: &str, active: bool, pal: &SkinPalette) -> Response {
+    let font = font_med(12.5);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_string(), font.clone(), pal.text);
+    let desired = vec2(galley.size().x + 24.0, 30.0);
     let (rect, resp) = ui.allocate_exact_size(desired, Sense::click());
+    let hov_t = ui
+        .ctx()
+        .animate_bool_responsive(resp.id.with("ph"), resp.hovered());
+    let act_t = ui
+        .ctx()
+        .animate_bool_responsive(resp.id.with("pa"), active);
     if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
-    let bg = if active {
-        pal.accent
-    } else if resp.hovered() {
-        pal.pill_on
-    } else {
-        pal.pill
-    };
-    let fg = if active { pal.on_accent } else { pal.text };
+    let idle_bg = mix(pal.pill, pal.pill_on, hov_t);
+    let bg = mix(idle_bg, pal.accent, act_t);
+    let fg = mix(pal.text, pal.on_accent, act_t);
     ui.painter()
-        .rect_filled(rect, CornerRadius::same(14), bg);
-    ui.painter().text(
-        rect.center(),
-        Align2::CENTER_CENTER,
-        label,
-        font,
-        fg,
-    );
+        .rect_filled(rect, CornerRadius::same(15), bg);
+    if !active && hov_t > 0.05 {
+        ui.painter().rect_stroke(
+            rect,
+            CornerRadius::same(15),
+            Stroke::new(1.0, with_alpha(pal.stroke, 1.4)),
+            StrokeKind::Inside,
+        );
+    }
+    ui.painter()
+        .text(rect.center(), Align2::CENTER_CENTER, label, font, fg);
     resp
+}
+
+/// Custom animated iOS/Linear-style toggle switch (replaces ugly raw egui checkboxes).
+pub fn toggle_row(ui: &mut Ui, label: &str, value: &mut bool, pal: &SkinPalette) -> bool {
+    let h = 30.0;
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let changed = resp.clicked();
+    if changed {
+        *value = !*value;
+    }
+    let t = ui.ctx().animate_bool_responsive(resp.id.with("sw"), *value);
+    ui.painter().text(
+        pos2(rect.left(), rect.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        font_reg(13.0),
+        pal.text,
+    );
+    let sw_w = 38.0;
+    let sw_h = 22.0;
+    let sw_rect = Rect::from_center_size(pos2(rect.right() - sw_w * 0.5, rect.center().y), vec2(sw_w, sw_h));
+    let track_col = mix(with_alpha(pal.text, 0.16), pal.accent, t);
+    ui.painter()
+        .rect_filled(sw_rect, CornerRadius::same(11), track_col);
+    let knob_x = sw_rect.left() + 11.0 + t * (sw_w - 22.0);
+    let knob_col = mix(pal.text, pal.on_accent, t);
+    ui.painter()
+        .circle_filled(pos2(knob_x, sw_rect.center().y), 8.0, knob_col);
+    changed
+}
+
+/// Custom matte horizontal slider (zero default egui chrome).
+pub fn styled_slider(
+    ui: &mut Ui,
+    width: f32,
+    value: &mut f32,
+    range: std::ops::RangeInclusive<f32>,
+    pal: &SkinPalette,
+) -> bool {
+    let (min_v, max_v) = (*range.start(), *range.end());
+    let span = (max_v - min_v).max(1e-6);
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, 22.0), Sense::click_and_drag());
+    let hovered = resp.hovered();
+    let dragging = resp.dragged();
+    if hovered || dragging {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let mut changed = false;
+    if (dragging || resp.clicked())
+        && let Some(p) = resp.interact_pointer_pos()
+    {
+        let frac = ((p.x - rect.left()) / rect.width().max(1.0)).clamp(0.0, 1.0);
+        *value = min_v + frac * span;
+        changed = true;
+    }
+    let frac = ((*value - min_v) / span).clamp(0.0, 1.0);
+    let cy = rect.center().y;
+    let th = if hovered || dragging { 5.0 } else { 4.0 };
+    let track = Rect::from_min_max(pos2(rect.left(), cy - th * 0.5), pos2(rect.right(), cy + th * 0.5));
+    ui.painter()
+        .rect_filled(track, CornerRadius::same(3), with_alpha(pal.text, 0.14));
+    let fx = rect.left() + rect.width() * frac;
+    ui.painter().rect_filled(
+        Rect::from_min_max(track.left_top(), pos2(fx, track.bottom())),
+        CornerRadius::same(3),
+        pal.accent,
+    );
+    let kr = if hovered || dragging { 7.5 } else { 6.0 };
+    ui.painter().circle_filled(pos2(fx, cy), kr, pal.thumb);
+    changed
+}
+
+/// Custom vertical EQ fader with center 0 dB line and glowing accent bar.
+pub fn eq_fader(ui: &mut Ui, width: f32, height: f32, value_db: &mut f32, pal: &SkinPalette, enabled: bool) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, height), Sense::click_and_drag());
+    let hovered = resp.hovered();
+    let dragging = resp.dragged();
+    if hovered || dragging {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let mut changed = false;
+    let pad = 8.0;
+    let usable_h = (rect.height() - pad * 2.0).max(1.0);
+    let top_y = rect.top() + pad;
+    let bot_y = rect.bottom() - pad;
+    if (dragging || resp.clicked())
+        && let Some(p) = resp.interact_pointer_pos()
+    {
+        let frac = 1.0 - ((p.y - top_y) / usable_h).clamp(0.0, 1.0);
+        *value_db = -12.0 + frac * 24.0;
+        changed = true;
+    }
+
+    let cx = rect.center().x;
+    let zero_y = top_y + usable_h * 0.5;
+    let frac = ((*value_db + 12.0) / 24.0).clamp(0.0, 1.0);
+    let knob_y = bot_y - frac * usable_h;
+
+    // 0 dB tick
+    ui.painter().line_segment(
+        [pos2(cx - 8.0, zero_y), pos2(cx + 8.0, zero_y)],
+        Stroke::new(1.0, with_alpha(pal.text, 0.14)),
+    );
+    // Rail
+    ui.painter().rect_filled(
+        Rect::from_min_max(pos2(cx - 2.0, top_y), pos2(cx + 2.0, bot_y)),
+        CornerRadius::same(2),
+        with_alpha(pal.text, 0.12),
+    );
+    // Active bar from 0 dB to knob
+    let (y0, y1) = if knob_y < zero_y {
+        (knob_y, zero_y)
+    } else {
+        (zero_y, knob_y)
+    };
+    let bar_col = if enabled {
+        pal.accent
+    } else {
+        with_alpha(pal.text, 0.35)
+    };
+    ui.painter().rect_filled(
+        Rect::from_min_max(pos2(cx - 2.5, y0), pos2(cx + 2.5, y1)),
+        CornerRadius::same(2),
+        bar_col,
+    );
+    let kr = if hovered || dragging { 6.5 } else { 5.0 };
+    ui.painter().circle_filled(pos2(cx, knob_y), kr, pal.thumb);
+    changed
 }
 
 pub fn draw_cover(
@@ -411,14 +637,25 @@ pub fn draw_cover(
     texture: Option<&TextureHandle>,
     pal: &SkinPalette,
     level: f32,
+    glow_color: Color32,
 ) -> Rect {
     let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
-    // Soft ambient shadow
-    ui.painter().rect_filled(
-        rect.translate(vec2(0.0, 6.0)),
-        CornerRadius::same(rounding),
-        with_alpha(Color32::BLACK, if pal.dark { 0.35 } else { 0.14 }),
+
+    // Ambient halo behind cover
+    paint_radial_glow(
+        ui.painter(),
+        rect.center() + vec2(0.0, 10.0),
+        size * 0.72,
+        glow_color,
+        if pal.dark { 0.24 } else { 0.14 },
     );
+    // Contact shadow
+    ui.painter().rect_filled(
+        rect.translate(vec2(0.0, 10.0)).shrink(4.0),
+        CornerRadius::same(rounding),
+        with_alpha(Color32::BLACK, if pal.dark { 0.42 } else { 0.16 }),
+    );
+
     if let Some(tex) = texture {
         ui.painter()
             .rect_filled(rect, CornerRadius::same(rounding), pal.placeholder);
@@ -428,7 +665,7 @@ pub fn draw_cover(
         ui.painter().rect_stroke(
             rect,
             CornerRadius::same(rounding),
-            Stroke::new(1.0, pal.stroke),
+            Stroke::new(1.0, with_alpha(Color32::WHITE, if pal.dark { 0.10 } else { 0.08 })),
             StrokeKind::Inside,
         );
     } else {
@@ -440,25 +677,25 @@ pub fn draw_cover(
             Stroke::new(1.0, pal.stroke),
             StrokeKind::Inside,
         );
-        // Subtle glow circle like D · Mono icon
-        ui.painter().circle_filled(
+        paint_radial_glow(
+            ui.painter(),
             rect.center(),
-            size * 0.24,
-            with_alpha(pal.text, 0.06),
+            size * 0.42,
+            pal.text,
+            0.055,
         );
         let icon_rect = Rect::from_center_size(rect.center(), Vec2::splat(size * 0.56));
         draw_logo_wave(
             ui.painter(),
             icon_rect,
-            pal.placeholder_icon,
+            with_alpha(pal.text, 0.80),
             level,
-            (size * 0.032).clamp(2.5, 9.0),
+            (size * 0.030).clamp(3.0, 9.0),
         );
     }
     rect
 }
 
-/// Interactive line seekbar; returns `Some(target_frac)` when clicked or released/dragged.
 pub fn seekbar(
     ui: &mut Ui,
     width: f32,
@@ -466,23 +703,24 @@ pub fn seekbar(
     duration_sec: f64,
     pal: &SkinPalette,
 ) -> Option<f32> {
-    let height = 22.0;
-    let (rect, resp) = ui.allocate_exact_size(vec2(width, height), Sense::click_and_drag());
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, 24.0), Sense::click_and_drag());
     let hovered = resp.hovered();
     let dragging = resp.dragged();
+    let hot_t = ui
+        .ctx()
+        .animate_bool_responsive(resp.id.with("sb_h"), hovered || dragging);
     if hovered || dragging {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
 
-    let mut target_frac = None;
-    let pointer_frac = resp.interact_pointer_pos().map(|p| {
-        ((p.x - rect.left()) / rect.width().max(1.0)).clamp(0.0, 1.0)
-    });
-    if (dragging || resp.clicked())
-        && let Some(f) = pointer_frac
-    {
-        target_frac = Some(f);
-    }
+    let pointer_frac = resp
+        .interact_pointer_pos()
+        .map(|p| ((p.x - rect.left()) / rect.width().max(1.0)).clamp(0.0, 1.0));
+    let target_frac = if dragging || resp.clicked() {
+        pointer_frac
+    } else {
+        None
+    };
 
     let display_frac = if dragging {
         pointer_frac.unwrap_or(progress)
@@ -491,7 +729,7 @@ pub fn seekbar(
     }
     .clamp(0.0, 1.0);
 
-    let track_h = if hovered || dragging { 5.0 } else { 3.5 };
+    let track_h = 3.5 + hot_t * 2.0;
     let cy = rect.center().y;
     let track_rect = Rect::from_min_max(
         pos2(rect.left(), cy - track_h * 0.5),
@@ -501,28 +739,28 @@ pub fn seekbar(
         .rect_filled(track_rect, CornerRadius::same(4), pal.track);
 
     let fill_x = rect.left() + rect.width() * display_frac;
-    let fill_rect = Rect::from_min_max(track_rect.left_top(), pos2(fill_x, track_rect.bottom()));
-    ui.painter()
-        .rect_filled(fill_rect, CornerRadius::same(4), pal.fill);
+    ui.painter().rect_filled(
+        Rect::from_min_max(track_rect.left_top(), pos2(fill_x, track_rect.bottom())),
+        CornerRadius::same(4),
+        pal.fill,
+    );
 
-    if hovered || dragging {
+    if hot_t > 0.05 {
         ui.painter()
-            .circle_filled(pos2(fill_x, cy), 6.0, pal.thumb);
+            .circle_filled(pos2(fill_x, cy), 6.5 * hot_t, pal.thumb);
     }
 
-    // Hover timestamp tooltip
     if hovered
         && duration_sec > 0.0
         && let Some(hp) = resp.hover_pos()
     {
         let f = ((hp.x - rect.left()) / rect.width().max(1.0)).clamp(0.0, 1.0);
         let tip = format_time(duration_sec * f as f64);
-        let tip_pos = pos2(hp.x, rect.top() - 8.0);
         ui.painter().text(
-            tip_pos,
+            pos2(hp.x, rect.top() - 4.0),
             Align2::CENTER_BOTTOM,
             tip,
-            FontId::proportional(11.0),
+            font_mono(10.5),
             pal.text_2,
         );
     }
@@ -530,7 +768,6 @@ pub fn seekbar(
     target_frac
 }
 
-/// Real RMS waveform seekbar (used by SoundCloud skin & optional waveform mode).
 pub fn waveform_seekbar(
     ui: &mut Ui,
     width: f32,
@@ -548,15 +785,14 @@ pub fn waveform_seekbar(
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
 
-    let mut target_frac = None;
-    let pointer_frac = resp.interact_pointer_pos().map(|p| {
-        ((p.x - rect.left()) / rect.width().max(1.0)).clamp(0.0, 1.0)
-    });
-    if (dragging || resp.clicked())
-        && let Some(f) = pointer_frac
-    {
-        target_frac = Some(f);
-    }
+    let pointer_frac = resp
+        .interact_pointer_pos()
+        .map(|p| ((p.x - rect.left()) / rect.width().max(1.0)).clamp(0.0, 1.0));
+    let target_frac = if dragging || resp.clicked() {
+        pointer_frac
+    } else {
+        None
+    };
 
     let display_frac = if dragging {
         pointer_frac.unwrap_or(progress)
@@ -564,29 +800,27 @@ pub fn waveform_seekbar(
         progress
     }
     .clamp(0.0, 1.0);
+    let hover_frac = resp
+        .hover_pos()
+        .map(|p| ((p.x - rect.left()) / rect.width().max(1.0)).clamp(0.0, 1.0));
 
-    let hover_frac = resp.hover_pos().map(|p| {
-        ((p.x - rect.left()) / rect.width().max(1.0)).clamp(0.0, 1.0)
-    });
-
-    let bars = if peaks.is_empty() { 72 } else { peaks.len() };
+    let bars = if peaks.is_empty() { 76 } else { peaks.len() };
     let gap = 2.0f32;
     let bar_w = ((rect.width() - gap * (bars.saturating_sub(1)) as f32) / bars as f32).max(1.5);
-    let baseline = rect.top() + rect.height() * 0.66;
-    let top_max = rect.height() * 0.58;
+    let baseline = rect.top() + rect.height() * 0.68;
+    let top_max = rect.height() * 0.60;
     let bot_max = rect.height() * 0.24;
 
     for i in 0..bars {
         let frac = (i as f32 + 0.5) / bars as f32;
         let base_amp = if peaks.is_empty() {
-            // Subtle deterministic placeholder wave before real RMS finishes decoding
-            let x = i as f32 * 0.43;
-            0.22 + 0.45 * (x.sin().abs() * 0.6 + (x * 0.37).cos().abs() * 0.4)
+            let x = i as f32 * 0.41;
+            0.20 + 0.46 * (x.sin().abs() * 0.62 + (x * 0.33).cos().abs() * 0.38)
         } else {
             peaks[i]
         };
-        let boost = if (frac - display_frac).abs() < 0.02 {
-            1.0 + live_level * 0.16
+        let boost = if (frac - display_frac).abs() < 0.025 {
+            1.0 + live_level * 0.18
         } else {
             1.0
         };
@@ -594,34 +828,34 @@ pub fn waveform_seekbar(
 
         let x = rect.left() + i as f32 * (bar_w + gap);
         let played = frac <= display_frac;
-        let in_preview = hover_frac
+        let preview = hover_frac
             .map(|hf| hf > display_frac && frac > display_frac && frac <= hf)
             .unwrap_or(false);
 
         let col_top = if played {
             pal.fill
-        } else if in_preview {
-            mix(pal.fill, pal.track, 0.5)
+        } else if preview {
+            mix(pal.fill, with_alpha(pal.text, 0.35), 0.5)
         } else {
-            with_alpha(pal.text, 0.30)
+            with_alpha(pal.text, 0.24)
         };
-        let col_bot = with_alpha(col_top, if played { 0.42 } else { 0.24 });
+        let col_bot = with_alpha(col_top, if played { 0.38 } else { 0.20 });
 
-        let top_rect = Rect::from_min_max(
-            pos2(x, baseline - amp * top_max),
-            pos2(x + bar_w, baseline - 0.5),
+        ui.painter().rect_filled(
+            Rect::from_min_max(pos2(x, baseline - amp * top_max), pos2(x + bar_w, baseline - 0.5)),
+            CornerRadius::same(1),
+            col_top,
         );
-        let bot_rect = Rect::from_min_max(
-            pos2(x, baseline + 1.0),
-            pos2(x + bar_w, baseline + 1.0 + amp * bot_max),
+        ui.painter().rect_filled(
+            Rect::from_min_max(
+                pos2(x, baseline + 1.0),
+                pos2(x + bar_w, baseline + 1.0 + amp * bot_max),
+            ),
+            CornerRadius::same(1),
+            col_bot,
         );
-        ui.painter()
-            .rect_filled(top_rect, CornerRadius::same(1), col_top);
-        ui.painter()
-            .rect_filled(bot_rect, CornerRadius::same(1), col_bot);
     }
 
-    // Playhead line
     let px = rect.left() + rect.width() * display_frac;
     ui.painter().line_segment(
         [pos2(px, rect.top() + 2.0), pos2(px, rect.bottom() - 2.0)],
@@ -637,7 +871,7 @@ pub fn waveform_seekbar(
             pos2(hp.x, rect.top() - 4.0),
             Align2::CENTER_BOTTOM,
             format_time(duration_sec * hf as f64),
-            FontId::proportional(11.0),
+            font_mono(10.5),
             pal.text_2,
         );
     }
@@ -645,41 +879,11 @@ pub fn waveform_seekbar(
     target_frac
 }
 
-pub fn volume_slider(
-    ui: &mut Ui,
-    width: f32,
-    value: f32,
-    pal: &SkinPalette,
-) -> Option<f32> {
-    let height = 20.0;
-    let (rect, resp) = ui.allocate_exact_size(vec2(width, height), Sense::click_and_drag());
-    let hovered = resp.hovered();
-    let dragging = resp.dragged();
-    if hovered || dragging {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+pub fn volume_slider(ui: &mut Ui, width: f32, value: f32, pal: &SkinPalette) -> Option<f32> {
+    let mut v = value;
+    if styled_slider(ui, width, &mut v, 0.0..=1.0, pal) {
+        Some(v)
+    } else {
+        None
     }
-    let mut changed = None;
-    if (dragging || resp.clicked())
-        && let Some(p) = resp.interact_pointer_pos()
-    {
-        changed = Some(((p.x - rect.left()) / rect.width().max(1.0)).clamp(0.0, 1.0));
-    }
-    let val = changed.unwrap_or(value).clamp(0.0, 1.0);
-    let cy = rect.center().y;
-    let track_h = 3.5;
-    let track_rect = Rect::from_min_max(
-        pos2(rect.left(), cy - track_h * 0.5),
-        pos2(rect.right(), cy + track_h * 0.5),
-    );
-    ui.painter()
-        .rect_filled(track_rect, CornerRadius::same(3), pal.track);
-    let fx = rect.left() + rect.width() * val;
-    ui.painter().rect_filled(
-        Rect::from_min_max(track_rect.left_top(), pos2(fx, track_rect.bottom())),
-        CornerRadius::same(3),
-        if hovered || dragging { pal.accent } else { pal.icon },
-    );
-    ui.painter()
-        .circle_filled(pos2(fx, cy), if hovered || dragging { 5.5 } else { 4.2 }, pal.thumb);
-    changed
 }
