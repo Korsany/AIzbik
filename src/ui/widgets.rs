@@ -32,6 +32,14 @@ pub enum IconKind {
     ChevronDown,
     Back,
     Search,
+    MoreV,
+    HeartOff,
+    PlusCircle,
+    CheckCircle,
+    LyricsY,
+    ListBullets,
+    QueueList,
+    Comment,
 }
 
 pub fn font_reg(size: f32) -> FontId {
@@ -340,6 +348,64 @@ pub fn draw_icon(painter: &Painter, center: Pos2, size: f32, kind: IconKind, col
         IconKind::Search => {
             painter.circle_stroke(pt(10.6, 10.6), 5.6 * sc, s);
             draw_polyline_round(painter, vec![pt(14.9, 14.9), pt(19.4, 19.4)], s);
+        }
+        IconKind::MoreV => {
+            painter.circle_filled(pt(12.0, 5.5), 1.8 * sc, color);
+            painter.circle_filled(pt(12.0, 12.0), 1.8 * sc, color);
+            painter.circle_filled(pt(12.0, 18.5), 1.8 * sc, color);
+        }
+        IconKind::HeartOff => {
+            let mut pts = Vec::with_capacity(48);
+            pts.push(pt(12.0, 20.3));
+            pts.extend(cubic_points(pt(12.0, 20.3), pt(12.0, 20.3), pt(3.2, 14.6), pt(3.2, 8.9), 10));
+            pts.extend(cubic_points(pt(3.2, 8.9), pt(3.2, 6.1), pt(5.4, 4.2), pt(7.9, 4.2), 8));
+            pts.extend(cubic_points(pt(7.9, 4.2), pt(9.6, 4.2), pt(11.1, 5.1), pt(12.0, 6.5), 6));
+            pts.extend(cubic_points(pt(12.0, 6.5), pt(12.9, 5.1), pt(14.4, 4.2), pt(16.1, 4.2), 6));
+            pts.extend(cubic_points(pt(16.1, 4.2), pt(18.6, 4.2), pt(20.8, 6.1), pt(20.8, 8.9), 8));
+            pts.extend(cubic_points(pt(20.8, 8.9), pt(20.8, 14.6), pt(12.0, 20.3), pt(12.0, 20.3), 10));
+            painter.add(Shape::closed_line(pts, s));
+            draw_polyline_round(painter, vec![pt(4.2, 3.6), pt(19.8, 20.4)], s);
+        }
+        IconKind::PlusCircle => {
+            let thin = Stroke::new((1.5 * sc).clamp(1.2, 2.0), color);
+            painter.circle_stroke(pt(12.0, 12.0), 10.0 * sc, thin);
+            draw_polyline_round(painter, vec![pt(12.0, 7.2), pt(12.0, 16.8)], thin);
+            draw_polyline_round(painter, vec![pt(7.2, 12.0), pt(16.8, 12.0)], thin);
+        }
+        IconKind::CheckCircle => {
+            painter.circle_filled(pt(12.0, 12.0), 10.4 * sc, color);
+            let check_s = Stroke::new((2.0 * sc).clamp(1.4, 2.4), Color32::from_rgb(0x10, 0x10, 0x10));
+            draw_polyline_round(painter, vec![pt(7.2, 12.4), pt(10.5, 15.6), pt(16.8, 9.2)], check_s);
+        }
+        IconKind::LyricsY => {
+            draw_polyline_round(painter, vec![pt(4.5, 6.0), pt(4.5, 4.5), pt(15.5, 4.5), pt(15.5, 6.0)], s);
+            draw_polyline_round(painter, vec![pt(10.0, 4.5), pt(10.0, 19.5)], s);
+            draw_polyline_round(painter, vec![pt(14.2, 10.5), pt(20.0, 10.5)], s);
+            draw_polyline_round(painter, vec![pt(14.2, 15.0), pt(20.0, 15.0)], s);
+            draw_polyline_round(painter, vec![pt(10.0, 19.5), pt(20.0, 19.5)], s);
+        }
+        IconKind::ListBullets => {
+            for y in [6.5, 12.0, 17.5] {
+                painter.circle_filled(pt(5.0, y), 1.6 * sc, color);
+                draw_polyline_round(painter, vec![pt(9.8, y), pt(20.5, y)], s);
+            }
+        }
+        IconKind::QueueList => {
+            draw_polyline_round(painter, vec![pt(4.0, 6.5), pt(20.0, 6.5)], s);
+            draw_polyline_round(painter, vec![pt(4.0, 12.0), pt(20.0, 12.0)], s);
+            draw_polyline_round(painter, vec![pt(4.0, 17.5), pt(13.0, 17.5)], s);
+            painter.add(Shape::convex_polygon(
+                vec![pt(16.0, 14.6), pt(21.0, 17.5), pt(16.0, 20.4)],
+                color,
+                Stroke::NONE,
+            ));
+        }
+        IconKind::Comment => {
+            let rect = Rect::from_min_max(pt(3.6, 4.4), pt(20.4, 16.4));
+            painter.rect_stroke(rect, CornerRadius::same((2.2 * sc) as u8), s, StrokeKind::Inside);
+            draw_polyline_round(painter, vec![pt(8.2, 9.0), pt(15.8, 9.0)], s);
+            draw_polyline_round(painter, vec![pt(8.2, 12.2), pt(13.8, 12.2)], s);
+            draw_polyline_round(painter, vec![pt(8.0, 16.4), pt(6.0, 20.2), pt(11.4, 16.4)], s);
         }
     }
 }
@@ -688,6 +754,57 @@ pub fn draw_cover(
         );
     }
     rect
+}
+
+/// Aspect-fill full-bleed background artwork (used by SoundCloudSkin).
+pub fn draw_cover_bleed(painter: &Painter, rect: Rect, texture: Option<&TextureHandle>, pal: &SkinPalette) {
+    if let Some(tex) = texture {
+        let img_size = tex.size_vec2();
+        let rect_aspect = rect.width() / rect.height().max(1.0);
+        let img_aspect = img_size.x / img_size.y.max(1.0);
+        let uv = if img_aspect > rect_aspect {
+            let keep = rect_aspect / img_aspect;
+            let pad = (1.0 - keep) * 0.5;
+            Rect::from_min_max(pos2(pad, 0.0), pos2(1.0 - pad, 1.0))
+        } else {
+            let keep = img_aspect / rect_aspect;
+            let pad = (1.0 - keep) * 0.5;
+            Rect::from_min_max(pos2(0.0, pad), pos2(1.0, 1.0 - pad))
+        };
+        let mut mesh = Mesh::with_texture(tex.id());
+        mesh.add_rect_with_uv(rect, uv, Color32::WHITE);
+        painter.add(Shape::mesh(mesh));
+    } else {
+        painter.rect_filled(rect, CornerRadius::ZERO, pal.placeholder);
+        let icon_sz = rect.width().min(rect.height()) * 0.42;
+        let icon_rect = Rect::from_center_size(pos2(rect.center().x, rect.center().y - 40.0), Vec2::splat(icon_sz));
+        draw_logo_wave(painter, icon_rect, mix(pal.placeholder, pal.text, 0.16), 0.0, (icon_sz * 0.04).clamp(4.0, 9.0));
+    }
+}
+
+pub fn circle_icon_button(
+    ui: &mut Ui,
+    kind: IconKind,
+    diameter: f32,
+    icon_size: f32,
+    bg: Color32,
+    fg: Color32,
+    tooltip: &str,
+) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(diameter), Sense::click());
+    let hov_t = ui.ctx().animate_bool_responsive(resp.id.with("ch"), resp.hovered());
+    let dn_t = ui.ctx().animate_bool_responsive(resp.id.with("cd"), resp.is_pointer_button_down_on());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let rad = diameter * 0.5 * (1.0 + hov_t * 0.04 - dn_t * 0.07);
+    ui.painter().circle_filled(rect.center(), rad, bg);
+    draw_icon(ui.painter(), rect.center(), icon_size, kind, fg);
+    if !tooltip.is_empty() {
+        resp.on_hover_text(tooltip)
+    } else {
+        resp
+    }
 }
 
 pub fn seekbar(
