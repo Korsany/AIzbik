@@ -191,6 +191,18 @@ pub fn load_cover_image(path: &Path) -> Option<RgbaImage> {
         }
     }
 
+    let sidecar_jpg = path.with_extension("jpg");
+    if sidecar_jpg.exists()
+        && let Ok(img) = image::open(&sidecar_jpg)
+    {
+        let img = if img.width() > 640 || img.height() > 640 {
+            img.thumbnail(640, 640)
+        } else {
+            img
+        };
+        return Some(img.to_rgba8());
+    }
+
     if let Some(parent) = path.parent() {
         for name in COVER_NAMES {
             let candidate = parent.join(name);

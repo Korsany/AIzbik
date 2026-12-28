@@ -39,6 +39,7 @@ dirs = "6"
 walkdir = "2"
 crossbeam-channel = "0.5"
 rfd = "0.15"
+ureq = { version = "3", features = ["json"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 souvlaki = { version = "0.8", default-features = false, features = ["use_dbus"] }

@@ -74,20 +74,26 @@ fn track_dur_prog(st: &PlayerViewState<'_>) -> (f64, f32) {
     (dur, prog)
 }
 
+fn stage_rect(full: egui::Rect, max_w: f32, max_h: f32) -> egui::Rect {
+    let w = full.width().clamp(320.0, max_w);
+    let h = full.height().clamp(540.0, max_h);
+    egui::Rect::from_center_size(full.center(), vec2(w, h))
+}
+
 /// Faithful port of `SpotifySkin` from player_skins.plugin.
 fn render_spotify(ui: &mut Ui, pal: &SkinPalette, st: &PlayerViewState<'_>) -> PlayerActions {
     let mut act = PlayerActions::default();
-    let full = ui.max_rect();
-    let cw = full.width().clamp(300.0, 480.0);
-    let cl = full.center().x - cw * 0.5;
-    let mid = cl + cw * 0.5;
+    let frame = stage_rect(ui.max_rect(), 460.0, 760.0);
+    let cw = frame.width();
+    let cl = frame.left();
+    let mid = frame.center().x;
 
     // Header: chevron_down | caption + source | more_v
-    let hc = full.top() + 34.0;
+    let hc = frame.top() + 30.0;
     let mut l_ui = ui.new_child(
         egui::UiBuilder::new().max_rect(egui::Rect::from_center_size(pos2(cl + 32.0, hc), vec2(40.0, 40.0))),
     );
-    if icon_button(&mut l_ui, IconKind::ChevronDown, 40.0, 22.0, pal.icon, pal.pill_on, "Поиск и медиатека (Ctrl+F)").clicked() {
+    if icon_button(&mut l_ui, IconKind::ChevronDown, 40.0, 22.0, pal.icon, pal.pill_on, "Поиск SoundCloud и медиатека (Ctrl+F)").clicked() {
         act.open_view = Some(AppView::Search);
     }
 
@@ -117,11 +123,10 @@ fn render_spotify(ui: &mut Ui, pal: &SkinPalette, st: &PlayerViewState<'_>) -> P
         act.open_view = Some(AppView::Settings);
     }
 
-    // Bottom peek lyrics card (signature Spotify bottom card!)
-    let lcard_h = 46.0;
+    // Bottom clean Spotify lyrics card (unclipped, balanced!)
     let lcard_rect = egui::Rect::from_min_size(
-        pos2(cl + 16.0, full.bottom() - lcard_h + 10.0),
-        vec2(cw - 32.0, lcard_h + 8.0),
+        pos2(cl + 20.0, frame.bottom() - 56.0),
+        vec2(cw - 40.0, 44.0),
     );
     let lcard_resp = ui.interact(lcard_rect, ui.id().with("sp_lcard"), Sense::click());
     if lcard_resp.hovered() {
@@ -133,31 +138,27 @@ fn render_spotify(ui: &mut Ui, pal: &SkinPalette, st: &PlayerViewState<'_>) -> P
         pal.card
     };
     ui.painter()
-        .rect_filled(lcard_rect, CornerRadius::same(16), lcard_col);
+        .rect_filled(lcard_rect, CornerRadius::same(14), lcard_col);
     ui.painter().text(
-        pos2(lcard_rect.left() + 18.0, lcard_rect.top() + 20.0),
+        pos2(lcard_rect.left() + 16.0, lcard_rect.center().y),
         Align2::LEFT_CENTER,
         "Текст песни",
-        font_bold(13.5),
+        font_bold(13.0),
         pal.text,
     );
-    draw_icon(
-        ui.painter(),
-        pos2(lcard_rect.right() - 24.0, lcard_rect.top() + 20.0),
-        14.0,
-        IconKind::ChevronUp,
-        pal.text_2,
-    );
+    let pill_r = egui::Rect::from_center_size(pos2(lcard_rect.right() - 44.0, lcard_rect.center().y), vec2(68.0, 24.0));
+    ui.painter().rect_filled(pill_r, CornerRadius::same(12), mix(lcard_col, Color32::WHITE, 0.14));
+    ui.painter().text(pill_r.center(), Align2::CENTER_CENTER, "Открыть", font_med(11.0), pal.text);
     if lcard_resp.clicked() {
         act.open_view = Some(AppView::Lyrics);
     }
 
     // Utility row: search (left) | playlists, queue (right)
-    let row_y = full.bottom() - 72.0;
+    let row_y = frame.bottom() - 84.0;
     let mut dev_ui = ui.new_child(
         egui::UiBuilder::new().max_rect(egui::Rect::from_center_size(pos2(cl + 34.0, row_y), vec2(40.0, 40.0))),
     );
-    if icon_button(&mut dev_ui, IconKind::Search, 36.0, 18.0, pal.icon_dim, pal.pill_on, "Поиск (Ctrl+F)").clicked() {
+    if icon_button(&mut dev_ui, IconKind::Search, 36.0, 18.0, pal.icon_dim, pal.pill_on, "Поиск SoundCloud (Ctrl+F)").clicked() {
         act.open_view = Some(AppView::Search);
     }
 
@@ -175,7 +176,7 @@ fn render_spotify(ui: &mut Ui, pal: &SkinPalette, st: &PlayerViewState<'_>) -> P
     }
 
     // Transport row: shuffle, prev, PLAY (white circle 64), next, repeat
-    let tr_y = full.bottom() - 140.0;
+    let tr_y = frame.bottom() - 150.0;
     let outer = cw * 0.5 - 38.0;
     let inner = outer * 0.51;
     let mut sh_ui = ui.new_child(
@@ -231,7 +232,7 @@ fn render_spotify(ui: &mut Ui, pal: &SkinPalette, st: &PlayerViewState<'_>) -> P
 
     // Seekbar + timestamps (authentic Spotify line seekbar)
     let (dur, prog) = track_dur_prog(st);
-    let sy = full.bottom() - 210.0;
+    let sy = frame.bottom() - 216.0;
     let seek_w = cw - 48.0;
     let mut sb_ui = ui.new_child(
         egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(pos2(cl + 24.0, sy - 12.0), vec2(seek_w, 24.0))),
@@ -255,7 +256,7 @@ fn render_spotify(ui: &mut Ui, pal: &SkinPalette, st: &PlayerViewState<'_>) -> P
     );
 
     // Title + Artist + plus_circle / check_circle (exact Spotify signature!)
-    let rc_y = full.bottom() - 260.0;
+    let rc_y = frame.bottom() - 266.0;
     let (title, artist) = track_texts(st);
     let text_right = cl + cw - 68.0;
     ui.painter().text(
@@ -285,14 +286,14 @@ fn render_spotify(ui: &mut Ui, pal: &SkinPalette, st: &PlayerViewState<'_>) -> P
         if icon_button(&mut lk_ui, kind, 40.0, 26.0, col, pal.pill_on, "В избранное").clicked() {
             act.toggle_favorite = true;
         }
-    } else if icon_button(&mut lk_ui, IconKind::FolderPlus, 40.0, 22.0, pal.accent, pal.pill_on, "Добавить папку").clicked() {
-        act.add_folder = true;
+    } else if icon_button(&mut lk_ui, IconKind::Search, 40.0, 20.0, pal.accent, pal.pill_on, "Поиск SoundCloud").clicked() {
+        act.open_view = Some(AppView::Search);
     }
 
-    // Cover art centered between header and title row (rounding: 7.5)
-    let cov_top = full.top() + 72.0;
-    let cov_bot = rc_y - 36.0;
-    let cov_size = (cov_bot - cov_top).min(cw - 48.0).clamp(140.0, 380.0);
+    // Cover art centered between header and title row (rounding: 8)
+    let cov_top = frame.top() + 68.0;
+    let cov_bot = rc_y - 34.0;
+    let cov_size = (cov_bot - cov_top).min(cw - 48.0).clamp(160.0, 370.0);
     let cov_rect = egui::Rect::from_center_size(
         pos2(mid, cov_top + (cov_bot - cov_top) * 0.5),
         Vec2::splat(cov_size),
@@ -306,17 +307,17 @@ fn render_spotify(ui: &mut Ui, pal: &SkinPalette, st: &PlayerViewState<'_>) -> P
 /// Faithful port of `YandexSkin` from player_skins.plugin.
 fn render_yandex(ui: &mut Ui, pal: &SkinPalette, st: &PlayerViewState<'_>) -> PlayerActions {
     let mut act = PlayerActions::default();
-    let full = ui.max_rect();
-    let cw = full.width().clamp(300.0, 480.0);
-    let cl = full.center().x - cw * 0.5;
-    let mid = cl + cw * 0.5;
+    let frame = stage_rect(ui.max_rect(), 460.0, 760.0);
+    let cw = frame.width();
+    let cl = frame.left();
+    let mid = frame.center().x;
 
     // Header: chevron_down | source | search, list_bullets
-    let hc = full.top() + 32.0;
+    let hc = frame.top() + 30.0;
     let mut l_ui = ui.new_child(
         egui::UiBuilder::new().max_rect(egui::Rect::from_center_size(pos2(cl + 30.0, hc), vec2(40.0, 40.0))),
     );
-    if icon_button(&mut l_ui, IconKind::ChevronDown, 38.0, 22.0, pal.icon_dim, pal.pill_on, "Поиск и медиатека (Ctrl+F)").clicked() {
+    if icon_button(&mut l_ui, IconKind::ChevronDown, 38.0, 22.0, pal.icon_dim, pal.pill_on, "Поиск SoundCloud и медиатека (Ctrl+F)").clicked() {
         act.open_view = Some(AppView::Search);
     }
 
@@ -335,7 +336,7 @@ fn render_yandex(ui: &mut Ui, pal: &SkinPalette, st: &PlayerViewState<'_>) -> Pl
     let mut s_ui = ui.new_child(
         egui::UiBuilder::new().max_rect(egui::Rect::from_center_size(pos2(cl + cw - 72.0, hc), vec2(40.0, 40.0))),
     );
-    if icon_button(&mut s_ui, IconKind::Search, 36.0, 18.0, pal.icon_dim, pal.pill_on, "Поиск (Ctrl+F)").clicked() {
+    if icon_button(&mut s_ui, IconKind::Search, 36.0, 18.0, pal.icon_dim, pal.pill_on, "Поиск SoundCloud (Ctrl+F)").clicked() {
         act.open_view = Some(AppView::Search);
     }
     let mut q_ui = ui.new_child(
@@ -347,7 +348,7 @@ fn render_yandex(ui: &mut Ui, pal: &SkinPalette, st: &PlayerViewState<'_>) -> Pl
 
     // Bottom signature Vibe card with exact cubic swoosh waves from player_skins.plugin
     let vibe_rect = egui::Rect::from_min_size(
-        pos2(cl + 24.0, full.bottom() - 78.0),
+        pos2(cl + 24.0, frame.bottom() - 68.0),
         vec2(cw - 48.0, 52.0),
     );
     let vibe_resp = ui.interact(vibe_rect, ui.id().with("ya_vibe"), Sense::click());
@@ -363,7 +364,6 @@ fn render_yandex(ui: &mut Ui, pal: &SkinPalette, st: &PlayerViewState<'_>) -> Pl
         Stroke::new(1.0, pal.stroke),
         StrokeKind::Inside,
     );
-    // Exact swoosh cubic wave curves clipped to vibe_rect
     let vp = ui.painter().with_clip_rect(vibe_rect);
     let vw = vibe_rect.width();
     let vh = vibe_rect.height();
@@ -409,21 +409,10 @@ fn render_yandex(ui: &mut Ui, pal: &SkinPalette, st: &PlayerViewState<'_>) -> Pl
         act.open_view = Some(AppView::Playlists);
     }
 
-    // Bottom peek strip edge (signature Yandex stacked cards hint)
-    let peek_rect = egui::Rect::from_min_size(
-        pos2(cl + 24.0, full.bottom() - 14.0),
-        vec2(cw - 48.0, 20.0),
-    );
-    ui.painter().rect_filled(
-        peek_rect,
-        CornerRadius::same(12),
-        mix(pal.bg, if pal.dark { Color32::WHITE } else { Color32::BLACK }, 0.045),
-    );
-
     // Signature 3 capsule pill buttons (72x48): repeat | lyrics_y | search
-    let pills_y = full.bottom() - 134.0;
-    let pill_w = ((cw - 84.0) / 3.0).clamp(72.0, 104.0);
-    let pill_h = 48.0;
+    let pills_y = frame.bottom() - 108.0;
+    let pill_w = ((cw - 84.0) / 3.0).clamp(72.0, 108.0);
+    let pill_h = 46.0;
     let pill_xs = [cl + 28.0 + pill_w * 0.5, mid, cl + cw - 28.0 - pill_w * 0.5];
     let rep_on = !matches!(st.repeat, RepeatMode::Off);
     let pill_defs = [
@@ -438,7 +427,7 @@ fn render_yandex(ui: &mut Ui, pal: &SkinPalette, st: &PlayerViewState<'_>) -> Pl
             0,
         ),
         (pill_xs[1], IconKind::LyricsY, false, "Текст песни (L)", 1),
-        (pill_xs[2], IconKind::Search, false, "Поиск и медиатека (Ctrl+F)", 2),
+        (pill_xs[2], IconKind::Search, false, "Поиск SoundCloud (Ctrl+F)", 2),
     ];
     for (cx, icon, active, tip, id) in pill_defs {
         let r = egui::Rect::from_center_size(pos2(cx, pills_y), vec2(pill_w, pill_h));
@@ -447,7 +436,7 @@ fn render_yandex(ui: &mut Ui, pal: &SkinPalette, st: &PlayerViewState<'_>) -> Pl
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
         let bg = if active || resp.hovered() { pal.pill_on } else { pal.pill };
-        ui.painter().rect_filled(r, CornerRadius::same(24), bg);
+        ui.painter().rect_filled(r, CornerRadius::same(23), bg);
         draw_icon(
             ui.painter(),
             r.center(),
@@ -465,7 +454,7 @@ fn render_yandex(ui: &mut Ui, pal: &SkinPalette, st: &PlayerViewState<'_>) -> Pl
     }
 
     // Transport row: heart_off | prev | YELLOW PLAY (64) | next | heart
-    let tr_y = full.bottom() - 220.0;
+    let tr_y = frame.bottom() - 188.0;
     let mut dis_ui = ui.new_child(
         egui::UiBuilder::new().max_rect(egui::Rect::from_center_size(pos2(cl + 44.0, tr_y), vec2(44.0, 44.0))),
     );
@@ -511,7 +500,7 @@ fn render_yandex(ui: &mut Ui, pal: &SkinPalette, st: &PlayerViewState<'_>) -> Pl
 
     // Thin authentic Yandex seekbar + timestamps
     let (dur, prog) = track_dur_prog(st);
-    let sy = full.bottom() - 282.0;
+    let sy = frame.bottom() - 250.0;
     let seek_w = cw - 56.0;
     let mut sb_ui = ui.new_child(
         egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(pos2(cl + 28.0, sy - 12.0), vec2(seek_w, 24.0))),
@@ -534,8 +523,8 @@ fn render_yandex(ui: &mut Ui, pal: &SkinPalette, st: &PlayerViewState<'_>) -> Pl
         pal.text_2,
     );
 
-    // Signature Yandex title row: circular 50x50 artist avatar + title/artist + more_v
-    let row_y = full.bottom() - 334.0;
+    // Signature Yandex title row: circular 48x48 artist avatar + title/artist + more_v
+    let row_y = frame.bottom() - 302.0;
     let av_center = pos2(cl + 54.0, row_y);
     if let Some(tex) = st.cover {
         let av_rect = egui::Rect::from_center_size(av_center, Vec2::splat(48.0));
@@ -583,10 +572,10 @@ fn render_yandex(ui: &mut Ui, pal: &SkinPalette, st: &PlayerViewState<'_>) -> Pl
         act.open_view = Some(AppView::Settings);
     }
 
-    // Soft-rounded cover art (rounding: 12)
-    let cov_top = full.top() + 64.0;
-    let cov_bot = row_y - 40.0;
-    let cov_size = (cov_bot - cov_top).min(cw - 56.0).clamp(130.0, 360.0);
+    // Soft-rounded cover art (rounding: 14)
+    let cov_top = frame.top() + 62.0;
+    let cov_bot = row_y - 36.0;
+    let cov_size = (cov_bot - cov_top).min(cw - 56.0).clamp(150.0, 350.0);
     let cov_rect = egui::Rect::from_center_size(
         pos2(mid, cov_top + (cov_bot - cov_top) * 0.5),
         Vec2::splat(cov_size),

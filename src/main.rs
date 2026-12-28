@@ -4,6 +4,7 @@ mod audio;
 mod library;
 mod media_keys;
 mod model;
+mod soundcloud;
 mod theme;
 mod ui;
 

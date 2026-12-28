@@ -8,14 +8,16 @@ use crate::media_keys::{MediaKeyCmd, MediaKeyService};
 use crate::model::{
     AppConfig, AppView, Playlist, RepeatMode, SkinStyle, SortOrder, Track, TrackLyrics,
 };
+use crate::soundcloud::{self, ScTrack};
 use crate::theme::{CoverStats, SkinPalette, cover_stats, palette_for, with_alpha};
-use crate::ui::panels::{PanelActions, PanelState, render_subview};
+use crate::ui::panels::{PanelActions, PanelState, SearchSource, render_subview};
 use crate::ui::player::{PlayerActions, PlayerViewState, render_player};
 use crate::ui::widgets::{font_med, font_reg};
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use egui::{
     Align2, Color32, ColorImage, CornerRadius, Stroke, TextureHandle, TextureOptions, pos2, vec2,
 };
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -34,6 +36,18 @@ enum BgResult {
     LyricsLoaded {
         path: PathBuf,
         lyrics: TrackLyrics,
+    },
+    ScSearchDone {
+        query: String,
+        result: Result<Vec<ScTrack>, String>,
+    },
+    ScThumbLoaded {
+        id: u64,
+        image: ColorImage,
+    },
+    ScTrackReady {
+        id: u64,
+        result: Result<Track, String>,
     },
 }
 
@@ -64,8 +78,15 @@ pub struct AIzbikApp {
     last_frame: Instant,
 
     view: AppView,
+    search_source: SearchSource,
     search_query: String,
     focus_search: bool,
+    sc_results: Vec<ScTrack>,
+    sc_thumbs: HashMap<u64, TextureHandle>,
+    sc_searching: bool,
+    sc_loading_id: Option<u64>,
+    sc_error: Option<String>,
+    sc_last_query: String,
     only_favorites: bool,
     sort_order: SortOrder,
     scanning: bool,
@@ -124,8 +145,15 @@ impl AIzbikApp {
             cur_pal: initial_pal,
             last_frame: Instant::now(),
             view: AppView::Player,
+            search_source: SearchSource::SoundCloud,
             search_query: String::new(),
             focus_search: false,
+            sc_results: Vec::new(),
+            sc_thumbs: HashMap::new(),
+            sc_searching: false,
+            sc_loading_id: None,
+            sc_error: None,
+            sc_last_query: String::new(),
             only_favorites: false,
             sort_order: SortOrder::ArtistTitle,
             scanning: false,
@@ -595,6 +623,67 @@ impl AIzbikApp {
                         self.lyrics = lyrics;
                     }
                 }
+                BgResult::ScSearchDone { query, result } => {
+                    if query == self.sc_last_query {
+                        self.sc_searching = false;
+                        match result {
+                            Ok(tracks) => {
+                                self.sc_error = None;
+                                // Kick off lightweight thumbnail downloads
+                                for sc in tracks.iter().take(20) {
+                                    if !self.sc_thumbs.contains_key(&sc.id)
+                                        && let Some(url) = sc.artwork_small.clone()
+                                    {
+                                        let id = sc.id;
+                                        let tx = self.bg_tx.clone();
+                                        thread::spawn(move || {
+                                            if let Some(bytes) = soundcloud::fetch_image_bytes(&url)
+                                                && let Ok(img) = image::load_from_memory(&bytes)
+                                            {
+                                                let rgba = img.thumbnail(96, 96).to_rgba8();
+                                                let sz = [rgba.width() as usize, rgba.height() as usize];
+                                                let ci = ColorImage::from_rgba_unmultiplied(sz, &rgba.into_raw());
+                                                let _ = tx.send(BgResult::ScThumbLoaded { id, image: ci });
+                                            }
+                                        });
+                                    }
+                                }
+                                self.sc_results = tracks;
+                            }
+                            Err(err) => {
+                                self.sc_results.clear();
+                                self.sc_error = Some(err);
+                            }
+                        }
+                    }
+                }
+                BgResult::ScThumbLoaded { id, image } => {
+                    let tex = ctx.load_texture(format!("sc_thumb_{id}"), image, TextureOptions::LINEAR);
+                    self.sc_thumbs.insert(id, tex);
+                }
+                BgResult::ScTrackReady { id, result } => {
+                    if self.sc_loading_id == Some(id) {
+                        self.sc_loading_id = None;
+                    }
+                    match result {
+                        Ok(track) => {
+                            let path = track.path.clone();
+                            if let Some(existing) = self.library.iter_mut().find(|t| t.path == path) {
+                                *existing = track;
+                            } else {
+                                self.library.push(track);
+                            }
+                            self.filter_dirty = true;
+                            let lib_clone = self.library.clone();
+                            thread::spawn(move || library::save_library_cache(&lib_clone));
+                            self.load_track(path, true);
+                            self.view = AppView::Player;
+                        }
+                        Err(err) => {
+                            self.show_toast(err);
+                        }
+                    }
+                }
             }
         }
 
@@ -793,6 +882,26 @@ impl AIzbikApp {
         }
         if let Some(p) = a.play_track {
             self.load_track(p, true);
+            self.view = AppView::Player;
+        }
+        if let Some(q) = a.sc_search {
+            self.sc_last_query = q.clone();
+            self.sc_searching = true;
+            self.sc_error = None;
+            let tx = self.bg_tx.clone();
+            thread::spawn(move || {
+                let result = soundcloud::search_tracks(&q);
+                let _ = tx.send(BgResult::ScSearchDone { query: q, result });
+            });
+        }
+        if let Some(sc) = a.sc_play {
+            let id = sc.id;
+            self.sc_loading_id = Some(id);
+            let tx = self.bg_tx.clone();
+            thread::spawn(move || {
+                let result = soundcloud::download_and_cache(&sc);
+                let _ = tx.send(BgResult::ScTrackReady { id, result });
+            });
         }
         if let Some(idx) = a.play_from_queue
             && let Some(p) = self.queue.get(idx).cloned()
@@ -930,7 +1039,7 @@ impl eframe::App for AIzbikApp {
         let pal = self.cur_pal;
         self.apply_theme_visuals(ctx, &pal);
 
-        if self.audio.is_playing() {
+        if self.audio.is_playing() || self.sc_searching || self.sc_loading_id.is_some() {
             ctx.request_repaint_after(Duration::from_millis(33));
         }
 
@@ -1034,8 +1143,14 @@ impl eframe::App for AIzbikApp {
                         position_sec: pos_sec,
                         duration_sec: self.current_duration,
                         lyrics: &self.lyrics,
+                        search_source: &mut self.search_source,
                         search_query: &mut self.search_query,
                         focus_search: focus,
+                        sc_results: &self.sc_results,
+                        sc_thumbs: &self.sc_thumbs,
+                        sc_searching: self.sc_searching,
+                        sc_loading_id: self.sc_loading_id,
+                        sc_error: self.sc_error.as_deref(),
                         only_favorites: &mut self.only_favorites,
                         sort_order: &mut self.sort_order,
                         scanning: self.scanning,

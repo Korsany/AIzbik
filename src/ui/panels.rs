@@ -2,6 +2,7 @@ use crate::model::{
     AppConfig, AppView, EQ_LABELS, EQ_PRESETS, SkinStyle, SortOrder, Track, TrackLyrics,
     YandexTheme, format_time,
 };
+use crate::soundcloud::ScTrack;
 use crate::theme::{SkinPalette, mix, with_alpha};
 use crate::ui::widgets::{
     IconKind, draw_cover, draw_icon, eq_fader, font_bold, font_med, font_mono, font_reg,
@@ -11,7 +12,15 @@ use egui::{
     Align, Align2, CornerRadius, Layout, RichText, ScrollArea, Sense, Stroke, StrokeKind,
     TextureHandle, Ui, pos2, vec2,
 };
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SearchSource {
+    #[default]
+    SoundCloud,
+    Local,
+}
 
 pub struct PanelState<'a> {
     pub view: AppView,
@@ -26,8 +35,14 @@ pub struct PanelState<'a> {
     pub position_sec: f64,
     pub duration_sec: f64,
     pub lyrics: &'a TrackLyrics,
+    pub search_source: &'a mut SearchSource,
     pub search_query: &'a mut String,
     pub focus_search: bool,
+    pub sc_results: &'a [ScTrack],
+    pub sc_thumbs: &'a HashMap<u64, TextureHandle>,
+    pub sc_searching: bool,
+    pub sc_loading_id: Option<u64>,
+    pub sc_error: Option<&'a str>,
     pub only_favorites: &'a mut bool,
     pub sort_order: &'a mut SortOrder,
     pub scanning: bool,
@@ -42,6 +57,8 @@ pub struct PanelActions {
     pub toggle_play: bool,
     pub next: bool,
     pub play_track: Option<PathBuf>,
+    pub sc_search: Option<String>,
+    pub sc_play: Option<ScTrack>,
     pub play_from_queue: Option<usize>,
     pub remove_from_queue: Option<usize>,
     pub move_queue_up: Option<usize>,
@@ -318,21 +335,93 @@ fn render_search(
     st: &mut PanelState<'_>,
     act: &mut PanelActions,
 ) {
-    // Dedicated SoundCloud-style clean search bar on its own screen
-    let avail_w = ui.available_width();
-    styled_text_input(
-        ui,
-        st.search_query,
-        "Найти трек, исполнителя или альбом...",
-        st.focus_search,
-        avail_w,
-        40.0,
-        true,
-        pal,
-    );
+    // Source switch: SoundCloud (online, no API key) | Локальные
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        if pill_button(ui, "SoundCloud", *st.search_source == SearchSource::SoundCloud, pal).clicked() {
+            *st.search_source = SearchSource::SoundCloud;
+        }
+        if pill_button(ui, "Локальные", *st.search_source == SearchSource::Local, pal).clicked() {
+            *st.search_source = SearchSource::Local;
+        }
+        if *st.search_source == SearchSource::Local {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                if icon_button(
+                    ui,
+                    IconKind::Refresh,
+                    30.0,
+                    15.0,
+                    if st.scanning { pal.accent } else { pal.icon_dim },
+                    pal.pill_on,
+                    "Пересканировать",
+                )
+                .clicked()
+                {
+                    act.rescan = true;
+                }
+                if pill_button(ui, "+ Файлы", false, pal).clicked() {
+                    act.add_files = true;
+                }
+                if pill_button(ui, "+ Папка", false, pal).clicked() {
+                    act.add_folder = true;
+                }
+            });
+        }
+    });
+
     ui.add_space(10.0);
 
-    // Compact action + filter row
+    // Clean SoundCloud-style search bar
+    let avail_w = ui.available_width();
+    let is_sc = *st.search_source == SearchSource::SoundCloud;
+    let hint = if is_sc {
+        "Поиск треков в SoundCloud (Enter)..."
+    } else {
+        "Поиск по локальной медиатеке..."
+    };
+    let mut trigger_sc = false;
+    if is_sc {
+        ui.horizontal(|ui| {
+            let input_w = (avail_w - 86.0).max(140.0);
+            let (_, submitted) = styled_text_input(
+                ui,
+                st.search_query,
+                hint,
+                st.focus_search,
+                input_w,
+                40.0,
+                true,
+                pal,
+            );
+            if submitted || pill_button(ui, "Найти", true, pal).clicked() {
+                trigger_sc = true;
+            }
+        });
+    } else {
+        styled_text_input(
+            ui,
+            st.search_query,
+            hint,
+            st.focus_search,
+            avail_w,
+            40.0,
+            true,
+            pal,
+        );
+    }
+    if trigger_sc && !st.search_query.trim().is_empty() {
+        act.sc_search = Some(st.search_query.trim().to_string());
+    }
+
+    ui.add_space(10.0);
+
+    if is_sc {
+        render_soundcloud_results(ui, pal, st, act);
+        return;
+    }
+
+    // Local library filters + sort
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
         if pill_button(ui, "Все", !*st.only_favorites, pal).clicked() {
@@ -341,32 +430,9 @@ fn render_search(
         if pill_button(ui, "Избранное", *st.only_favorites, pal).clicked() {
             *st.only_favorites = true;
         }
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
-            if icon_button(
-                ui,
-                IconKind::Refresh,
-                30.0,
-                15.0,
-                if st.scanning { pal.accent } else { pal.icon_dim },
-                pal.pill_on,
-                "Пересканировать",
-            )
-            .clicked()
-            {
-                act.rescan = true;
-            }
-            if pill_button(ui, "+ Файлы", false, pal).clicked() {
-                act.add_files = true;
-            }
-            if pill_button(ui, "+ Папка", false, pal).clicked() {
-                act.add_folder = true;
-            }
-        });
     });
 
     ui.add_space(6.0);
-    // Quiet sort strip
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         for order in SortOrder::ALL {
@@ -402,7 +468,7 @@ fn render_search(
         ui.vertical_centered(|ui| {
             ui.add_space(56.0);
             let msg = if st.library.is_empty() {
-                "Медиатека пуста"
+                "Локальная медиатека пуста"
             } else {
                 "Ничего не найдено"
             };
@@ -529,6 +595,129 @@ fn render_search(
                 }
                 if resp.clicked() && !fav_resp.clicked() && !add_clicked {
                     act.play_track = Some(track.path.clone());
+                }
+                ui.add_space(4.0);
+            }
+        });
+}
+
+fn render_soundcloud_results(
+    ui: &mut Ui,
+    pal: &SkinPalette,
+    st: &PanelState<'_>,
+    act: &mut PanelActions,
+) {
+    if st.sc_searching {
+        ui.vertical_centered(|ui| {
+            ui.add_space(64.0);
+            ui.label(
+                RichText::new("Ищу в SoundCloud...")
+                    .font(font_med(14.5))
+                    .color(pal.text_2),
+            );
+        });
+        return;
+    }
+
+    if let Some(err) = st.sc_error {
+        ui.vertical_centered(|ui| {
+            ui.add_space(56.0);
+            ui.label(RichText::new(err).font(font_reg(13.0)).color(pal.text_2));
+        });
+        return;
+    }
+
+    if st.sc_results.is_empty() {
+        ui.vertical_centered(|ui| {
+            ui.add_space(60.0);
+            ui.label(
+                RichText::new("Поиск по SoundCloud")
+                    .font(font_bold(16.0))
+                    .color(pal.text),
+            );
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new("Введи название трека или исполнителя и нажми Enter.\nРаботает без API-ключа.")
+                    .font(font_reg(12.5))
+                    .color(pal.text_2),
+            );
+        });
+        return;
+    }
+
+    ScrollArea::vertical()
+        .id_salt("sc_results_scroll")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            for sc in st.sc_results {
+                let is_loading = st.sc_loading_id == Some(sc.id);
+                let (rect, resp) =
+                    ui.allocate_exact_size(vec2(ui.available_width(), 58.0), Sense::click());
+                let hov_t = ui
+                    .ctx()
+                    .animate_bool_responsive(resp.id.with("sch"), resp.hovered());
+                if resp.hovered() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                let bg = if is_loading {
+                    mix(pal.bg, pal.accent, 0.16)
+                } else {
+                    mix(pal.bg, pal.text, 0.055 * hov_t)
+                };
+                ui.painter().rect_filled(rect, CornerRadius::same(12), bg);
+
+                let thumb_rect = egui::Rect::from_min_size(
+                    pos2(rect.left() + 8.0, rect.center().y - 21.0),
+                    vec2(42.0, 42.0),
+                );
+                if let Some(tex) = st.sc_thumbs.get(&sc.id) {
+                    egui::Image::from_texture((tex.id(), thumb_rect.size()))
+                        .corner_radius(CornerRadius::same(8))
+                        .paint_at(ui, thumb_rect);
+                } else {
+                    ui.painter()
+                        .rect_filled(thumb_rect, CornerRadius::same(8), pal.placeholder);
+                    draw_icon(
+                        ui.painter(),
+                        thumb_rect.center(),
+                        16.0,
+                        IconKind::Play,
+                        pal.placeholder_icon,
+                    );
+                }
+
+                let text_l = thumb_rect.right() + 12.0;
+                let max_chars = ((rect.right() - 72.0 - text_l) / 7.8).max(16.0) as usize;
+                ui.painter().text(
+                    pos2(text_l, rect.center().y - 9.0),
+                    Align2::LEFT_CENTER,
+                    truncate_str(&sc.title, max_chars),
+                    font_med(13.5),
+                    if is_loading { pal.accent } else { pal.text },
+                );
+                ui.painter().text(
+                    pos2(text_l, rect.center().y + 10.0),
+                    Align2::LEFT_CENTER,
+                    truncate_str(&sc.artist, max_chars + 4),
+                    font_reg(11.5),
+                    pal.text_2,
+                );
+
+                let right_label = if is_loading {
+                    "Загрузка...".to_string()
+                } else {
+                    format_time(sc.duration_sec as f64)
+                };
+                ui.painter().text(
+                    pos2(rect.right() - 12.0, rect.center().y),
+                    Align2::RIGHT_CENTER,
+                    right_label,
+                    font_mono(11.0),
+                    if is_loading { pal.accent } else { pal.text_2 },
+                );
+
+                if resp.clicked() && !is_loading {
+                    act.sc_play = Some(sc.clone());
                 }
                 ui.add_space(4.0);
             }
