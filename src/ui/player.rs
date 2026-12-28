@@ -1,12 +1,12 @@
-use crate::model::{RepeatMode, SkinStyle, Track, format_time};
-use crate::theme::{SkinPalette, with_alpha};
+use crate::model::{AppView, RepeatMode, SkinStyle, Track, format_time};
+use crate::theme::{SkinPalette, mix};
 use crate::ui::widgets::{
     IconKind, draw_cover, draw_logo_wave, font_bold, font_med, font_mono, font_reg, icon_button,
     paint_radial_glow, play_circle_button, seekbar, volume_slider, waveform_seekbar,
 };
 use egui::{
-    Align, Align2, Color32, CornerRadius, Layout, RichText, Sense, Stroke, StrokeKind,
-    TextureHandle, Ui, Vec2, pos2, vec2,
+    Align, Align2, Color32, CornerRadius, Layout, RichText, Sense, TextureHandle, Ui, Vec2, pos2,
+    vec2,
 };
 
 pub struct PlayerViewState<'a> {
@@ -42,90 +42,87 @@ pub struct PlayerActions {
     pub cycle_repeat: bool,
     pub toggle_favorite: bool,
     pub add_folder: bool,
-    pub set_skin: Option<SkinStyle>,
+    pub open_view: Option<AppView>,
 }
 
+/// Calm, full-screen Now Playing view: ONLY the playing track.
 pub fn render_player(ui: &mut Ui, pal: &SkinPalette, st: &PlayerViewState<'_>) -> PlayerActions {
     let mut act = PlayerActions::default();
-    let card_rect = ui.max_rect();
-    let pad_x = 28.0f32;
-    let content_w = (card_rect.width() - pad_x * 2.0).clamp(260.0, 390.0);
+    let full = ui.max_rect();
 
-    // Subtle colored wash ONLY for dynamic color skins (never white fog on Mono!)
+    // Very soft ambient wash derived from theme/cover (Spotify & Yandex only)
     if let Some(gc) = st.glow_color {
         paint_radial_glow(
             ui.painter(),
-            pos2(card_rect.center().x, card_rect.top() + card_rect.height() * 0.30),
-            card_rect.width().max(card_rect.height()) * 0.60,
+            pos2(full.center().x, full.top() + full.height() * 0.26),
+            full.width().max(full.height()) * 0.62,
             gc,
             if pal.dark { 0.14 } else { 0.10 },
         );
     }
 
-    // Header pinned cleanly at the top of the card
+    let content_w = (full.width() - 56.0).clamp(260.0, 410.0);
+
+    // Quiet top bar: AIzbik + Search + Settings
     let header_rect = egui::Rect::from_min_size(
-        pos2(card_rect.center().x - content_w * 0.5, card_rect.top() + 18.0),
-        vec2(content_w, 30.0),
+        pos2(full.center().x - content_w * 0.5, full.top() + 18.0),
+        vec2(content_w, 32.0),
     );
-    let mut header_ui = ui.new_child(
+    let mut h_ui = ui.new_child(
         egui::UiBuilder::new()
             .max_rect(header_rect)
             .layout(Layout::left_to_right(Align::Center)),
     );
-    let (logo_rect, _) = header_ui.allocate_exact_size(Vec2::splat(22.0), Sense::hover());
+    let (logo_r, _) = h_ui.allocate_exact_size(Vec2::splat(20.0), Sense::hover());
     draw_logo_wave(
-        header_ui.painter(),
-        logo_rect,
-        if st.skin == SkinStyle::Mono {
-            pal.text
-        } else {
-            pal.accent
-        },
+        h_ui.painter(),
+        logo_r,
+        pal.accent,
         if st.playing { st.live_level } else { 0.0 },
-        2.0,
+        1.9,
     );
-    header_ui.add_space(6.0);
-    header_ui.label(
+    h_ui.add_space(6.0);
+    h_ui.label(
         RichText::new("AIzbik")
-            .font(font_bold(15.0))
+            .font(font_bold(14.5))
             .color(pal.text),
     );
-    header_ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-        let label = st.skin.label();
-        let f = font_med(11.5);
-        let g = ui.painter().layout_no_wrap(label.to_string(), f.clone(), pal.text_2);
-        let (r, resp) = ui.allocate_exact_size(vec2(g.size().x + 20.0, 26.0), Sense::click());
-        if resp.hovered() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    h_ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        if icon_button(
+            ui,
+            IconKind::Sliders,
+            32.0,
+            16.0,
+            pal.icon_dim,
+            pal.pill_on,
+            "Звук и тема",
+        )
+        .clicked()
+        {
+            act.open_view = Some(AppView::Settings);
         }
-        ui.painter().rect_filled(
-            r,
-            CornerRadius::same(13),
-            if resp.hovered() { pal.pill_on } else { pal.pill },
-        );
-        ui.painter().rect_stroke(
-            r,
-            CornerRadius::same(13),
-            Stroke::new(1.0, pal.stroke),
-            StrokeKind::Inside,
-        );
-        ui.painter()
-            .text(r.center(), Align2::CENTER_CENTER, label, f, pal.text_2);
-        if resp.on_hover_text("Сменить скин").clicked() {
-            let idx = SkinStyle::ALL
-                .iter()
-                .position(|&s| s == st.skin)
-                .unwrap_or(0);
-            act.set_skin = Some(SkinStyle::ALL[(idx + 1) % SkinStyle::ALL.len()]);
+        ui.add_space(4.0);
+        if icon_button(
+            ui,
+            IconKind::Search,
+            32.0,
+            16.0,
+            pal.icon_dim,
+            pal.pill_on,
+            "Поиск и медиатека (Ctrl+F)",
+        )
+        .clicked()
+        {
+            act.open_view = Some(AppView::Search);
         }
     });
 
-    // Vertically centered main player stack inside card (no dead space on tall/fullscreen windows!)
-    let body_top = header_rect.bottom() + 12.0;
-    let body_h = (card_rect.bottom() - 20.0 - body_top).max(360.0);
-    let cover_size = (body_h - 260.0)
-        .min(content_w - 24.0)
-        .clamp(170.0, 310.0);
+    // Vertically centered track focus stack
+    let bottom_bar_h = 54.0;
+    let body_top = header_rect.bottom() + 10.0;
+    let body_bottom = full.bottom() - bottom_bar_h - 10.0;
+    let body_h = (body_bottom - body_top).max(360.0);
+
     let wf_h = if st.skin == SkinStyle::SoundCloud {
         56.0
     } else if st.waveform_enabled {
@@ -133,27 +130,35 @@ pub fn render_player(ui: &mut Ui, pal: &SkinPalette, st: &PlayerViewState<'_>) -
     } else {
         24.0
     };
-    let stack_h = cover_size + 22.0 + 50.0 + 18.0 + wf_h + 18.0 + 14.0 + 62.0 + 18.0 + 26.0;
-    let stack_top = body_top + ((body_h - stack_h) * 0.45).max(0.0);
+    let badge_h = if st.show_tech_badge && st.track.is_some() {
+        24.0
+    } else {
+        0.0
+    };
+    let cover_size = (body_h - (22.0 + 52.0 + badge_h + 18.0 + wf_h + 18.0 + 18.0 + 64.0 + 8.0))
+        .min(content_w - 16.0)
+        .clamp(180.0, 340.0);
+    let stack_h = cover_size + 22.0 + 52.0 + badge_h + 18.0 + wf_h + 18.0 + 18.0 + 64.0;
+    let stack_top = body_top + ((body_h - stack_h) * 0.48).max(0.0);
+
     let stack_rect = egui::Rect::from_min_size(
-        pos2(card_rect.center().x - content_w * 0.5, stack_top),
-        vec2(content_w, stack_h + 40.0),
+        pos2(full.center().x - content_w * 0.5, stack_top),
+        vec2(content_w, stack_h + 24.0),
     );
-    let mut stack_ui = ui.new_child(
+    let mut s_ui = ui.new_child(
         egui::UiBuilder::new()
             .max_rect(stack_rect)
             .layout(Layout::top_down(Align::Center)),
     );
-    stack_ui.set_max_width(content_w);
+    s_ui.set_max_width(content_w);
 
     let rounding = match st.skin {
-        SkinStyle::Mono => 18,
-        SkinStyle::Spotify => 8,
-        SkinStyle::Yandex => 26,
-        SkinStyle::SoundCloud => 10,
+        SkinStyle::Spotify => 10,
+        SkinStyle::Yandex => 24,
+        SkinStyle::SoundCloud => 8,
     };
     draw_cover(
-        &mut stack_ui,
+        &mut s_ui,
         cover_size,
         rounding,
         st.cover,
@@ -162,29 +167,29 @@ pub fn render_player(ui: &mut Ui, pal: &SkinPalette, st: &PlayerViewState<'_>) -
         st.glow_color,
     );
 
-    stack_ui.add_space(22.0);
+    s_ui.add_space(22.0);
 
-    // Track title / artist + action icon
-    stack_ui.allocate_ui_with_layout(
-        vec2(content_w, 50.0),
+    // Title + Artist + Favorite
+    s_ui.allocate_ui_with_layout(
+        vec2(content_w, 52.0),
         Layout::left_to_right(Align::Center),
         |ui| {
             ui.vertical(|ui| {
                 ui.set_max_width(content_w - 44.0);
                 let (title, artist) = match st.track {
                     Some(t) => (t.display_title(), t.display_artist()),
-                    None => ("Нет активного трека", "Перетащи файлы или выбери папку"),
+                    None => ("Ничего не играет", "Открой поиск или перетащи файлы"),
                 };
                 ui.add(
-                    egui::Label::new(
-                        RichText::new(title).font(font_bold(20.0)).color(pal.text),
-                    )
-                    .truncate(),
+                    egui::Label::new(RichText::new(title).font(font_bold(21.0)).color(pal.text))
+                        .truncate(),
                 );
                 ui.add_space(3.0);
                 ui.add(
                     egui::Label::new(
-                        RichText::new(artist).font(font_reg(13.5)).color(pal.text_2),
+                        RichText::new(artist)
+                            .font(font_reg(14.0))
+                            .color(pal.text_2),
                     )
                     .truncate(),
                 );
@@ -207,7 +212,7 @@ pub fn render_player(ui: &mut Ui, pal: &SkinPalette, st: &PlayerViewState<'_>) -
                     19.0,
                     pal.accent,
                     pal.pill_on,
-                    "Добавить папку",
+                    "Выбрать папку с музыкой",
                 )
                 .clicked()
                 {
@@ -232,20 +237,18 @@ pub fn render_player(ui: &mut Ui, pal: &SkinPalette, st: &PlayerViewState<'_>) -
             badges.push("EQ".to_string());
         }
         if !badges.is_empty() {
-            stack_ui.add_space(4.0);
-            stack_ui.allocate_ui_with_layout(
+            s_ui.add_space(4.0);
+            s_ui.allocate_ui_with_layout(
                 vec2(content_w, 20.0),
                 Layout::left_to_right(Align::Center),
                 |ui| {
+                    let bg = mix(pal.surface, pal.text, 0.06);
                     for b in badges {
                         let f = font_med(10.5);
                         let g = ui.painter().layout_no_wrap(b.clone(), f.clone(), pal.text_2);
-                        let (r, _) = ui.allocate_exact_size(
-                            vec2(g.size().x + 12.0, 18.0),
-                            Sense::hover(),
-                        );
-                        ui.painter()
-                            .rect_filled(r, CornerRadius::same(9), with_alpha(pal.text, 0.07));
+                        let (r, _) =
+                            ui.allocate_exact_size(vec2(g.size().x + 12.0, 18.0), Sense::hover());
+                        ui.painter().rect_filled(r, CornerRadius::same(9), bg);
                         ui.painter()
                             .text(r.center(), Align2::CENTER_CENTER, b, f, pal.text_2);
                         ui.add_space(4.0);
@@ -255,8 +258,9 @@ pub fn render_player(ui: &mut Ui, pal: &SkinPalette, st: &PlayerViewState<'_>) -
         }
     }
 
-    stack_ui.add_space(16.0);
+    s_ui.add_space(18.0);
 
+    // Seekbar / SoundCloud Waveform
     let dur = if st.duration_sec > 0.0 {
         st.duration_sec
     } else {
@@ -271,7 +275,7 @@ pub fn render_player(ui: &mut Ui, pal: &SkinPalette, st: &PlayerViewState<'_>) -
     let use_waveform = st.skin == SkinStyle::SoundCloud || st.waveform_enabled;
     if use_waveform {
         if let Some(f) = waveform_seekbar(
-            &mut stack_ui,
+            &mut s_ui,
             content_w,
             wf_h,
             st.waveform,
@@ -282,12 +286,12 @@ pub fn render_player(ui: &mut Ui, pal: &SkinPalette, st: &PlayerViewState<'_>) -
         ) {
             act.seek_frac = Some(f);
         }
-    } else if let Some(f) = seekbar(&mut stack_ui, content_w, progress, dur, pal) {
+    } else if let Some(f) = seekbar(&mut s_ui, content_w, progress, dur, pal) {
         act.seek_frac = Some(f);
     }
 
-    stack_ui.add_space(2.0);
-    stack_ui.allocate_ui_with_layout(
+    s_ui.add_space(2.0);
+    s_ui.allocate_ui_with_layout(
         vec2(content_w, 16.0),
         Layout::left_to_right(Align::Center),
         |ui| {
@@ -306,13 +310,14 @@ pub fn render_player(ui: &mut Ui, pal: &SkinPalette, st: &PlayerViewState<'_>) -
         },
     );
 
-    stack_ui.add_space(14.0);
+    s_ui.add_space(18.0);
 
-    stack_ui.allocate_ui_with_layout(
+    // Main transport
+    s_ui.allocate_ui_with_layout(
         vec2(content_w, 64.0),
         Layout::left_to_right(Align::Center),
         |ui| {
-            let side_gap = ((content_w - 62.0 - 42.0 * 2.0 - 36.0 * 2.0) / 4.0).max(4.0);
+            let side_gap = ((content_w - 64.0 - 42.0 * 2.0 - 36.0 * 2.0) / 4.0).max(4.0);
 
             let shuf_col = if st.shuffle { pal.accent } else { pal.icon_dim };
             let shuf_resp = icon_button(
@@ -353,7 +358,7 @@ pub fn render_player(ui: &mut Ui, pal: &SkinPalette, st: &PlayerViewState<'_>) -
 
             ui.add_space(side_gap);
 
-            if play_circle_button(ui, st.playing, 62.0, pal.play_bg, pal.play_icon)
+            if play_circle_button(ui, st.playing, 64.0, pal.play_bg, pal.play_icon)
                 .on_hover_text("Пауза / Воспр. (Space)")
                 .clicked()
             {
@@ -405,56 +410,89 @@ pub fn render_player(ui: &mut Ui, pal: &SkinPalette, st: &PlayerViewState<'_>) -
         },
     );
 
-    stack_ui.add_space(16.0);
-
-    stack_ui.allocate_ui_with_layout(
-        vec2(content_w, 26.0),
-        Layout::left_to_right(Align::Center),
-        |ui| {
-            let vol_icon = if st.muted || st.volume < 0.01 {
-                IconKind::Muted
-            } else if st.volume < 0.45 {
-                IconKind::VolumeLow
-            } else {
-                IconKind::Volume
-            };
-            if icon_button(
-                ui,
-                vol_icon,
-                28.0,
-                16.0,
-                pal.icon_dim,
-                pal.pill_on,
-                "Без звука (M)",
-            )
-            .clicked()
-            {
-                act.toggle_mute = true;
-            }
-            ui.add_space(6.0);
-            let slider_w = (content_w - 82.0).max(100.0);
-            if let Some(v) = volume_slider(
-                ui,
-                slider_w,
-                if st.muted { 0.0 } else { st.volume },
-                pal,
-            ) {
-                act.set_volume = Some(v);
-            }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let pct = if st.muted {
-                    0
-                } else {
-                    (st.volume * 100.0).round() as u32
-                };
-                ui.label(
-                    RichText::new(format!("{pct}%"))
-                        .font(font_mono(11.0))
-                        .color(pal.text_2),
-                );
-            });
-        },
+    // Bottom quiet utility strip: Volume on left, Lyrics / Queue / Playlists on right
+    let bot_rect = egui::Rect::from_min_size(
+        pos2(full.center().x - content_w * 0.5, full.bottom() - bottom_bar_h),
+        vec2(content_w, 34.0),
     );
+    let mut b_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(bot_rect)
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+    let vol_icon = if st.muted || st.volume < 0.01 {
+        IconKind::Muted
+    } else if st.volume < 0.45 {
+        IconKind::VolumeLow
+    } else {
+        IconKind::Volume
+    };
+    if icon_button(
+        &mut b_ui,
+        vol_icon,
+        28.0,
+        15.0,
+        pal.icon_dim,
+        pal.pill_on,
+        "Без звука (M)",
+    )
+    .clicked()
+    {
+        act.toggle_mute = true;
+    }
+    b_ui.add_space(2.0);
+    if let Some(v) = volume_slider(
+        &mut b_ui,
+        (content_w * 0.34).clamp(76.0, 130.0),
+        if st.muted { 0.0 } else { st.volume },
+        pal,
+    ) {
+        act.set_volume = Some(v);
+    }
+
+    b_ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        if icon_button(
+            ui,
+            IconKind::Playlist,
+            32.0,
+            16.0,
+            pal.icon_dim,
+            pal.pill_on,
+            "Плейлисты",
+        )
+        .clicked()
+        {
+            act.open_view = Some(AppView::Playlists);
+        }
+        ui.add_space(2.0);
+        if icon_button(
+            ui,
+            IconKind::Queue,
+            32.0,
+            16.0,
+            pal.icon_dim,
+            pal.pill_on,
+            "Очередь (Q)",
+        )
+        .clicked()
+        {
+            act.open_view = Some(AppView::Queue);
+        }
+        ui.add_space(2.0);
+        if icon_button(
+            ui,
+            IconKind::Lyrics,
+            32.0,
+            16.0,
+            pal.icon_dim,
+            pal.pill_on,
+            "Текст песни (L)",
+        )
+        .clicked()
+        {
+            act.open_view = Some(AppView::Lyrics);
+        }
+    });
 
     act
 }

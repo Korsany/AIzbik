@@ -148,8 +148,8 @@ fn main() -> eframe::Result<()> {
     let mut viewport = ViewportBuilder::default()
         .with_title("AIzbik")
         .with_app_id("aizbik")
-        .with_inner_size([960.0, 650.0])
-        .with_min_inner_size([400.0, 560.0])
+        .with_inner_size([440.0, 700.0])
+        .with_min_inner_size([360.0, 560.0])
         .with_drag_and_drop(true);
 
     if let Some(icon) = load_window_icon() {

@@ -6,16 +6,15 @@ use crate::audio::{AudioCmd, AudioEngine, AudioEvent, compute_waveform};
 use crate::library;
 use crate::media_keys::{MediaKeyCmd, MediaKeyService};
 use crate::model::{
-    AppConfig, DrawerTab, Playlist, RepeatMode, SortOrder, Track, TrackLyrics,
+    AppConfig, AppView, Playlist, RepeatMode, SkinStyle, SortOrder, Track, TrackLyrics,
 };
 use crate::theme::{CoverStats, SkinPalette, cover_stats, palette_for, with_alpha};
-use crate::ui::panels::{PanelActions, PanelState, render_drawer};
+use crate::ui::panels::{PanelActions, PanelState, render_subview};
 use crate::ui::player::{PlayerActions, PlayerViewState, render_player};
 use crate::ui::widgets::{font_med, font_reg};
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use egui::{
-    Align2, Color32, ColorImage, CornerRadius, Sense, Stroke, StrokeKind, TextureHandle,
-    TextureOptions, pos2, vec2,
+    Align2, Color32, ColorImage, CornerRadius, Stroke, TextureHandle, TextureOptions, pos2, vec2,
 };
 use std::path::{Path, PathBuf};
 use std::thread;
@@ -61,13 +60,10 @@ pub struct AIzbikApp {
     waveform: Vec<f32>,
     lyrics: TrackLyrics,
 
-    /// Smoothly interpolated active palette
     cur_pal: SkinPalette,
     last_frame: Instant,
 
-    /// Only used when window is narrowed below 740px
-    narrow_show_panel: bool,
-    active_tab: DrawerTab,
+    view: AppView,
     search_query: String,
     focus_search: bool,
     only_favorites: bool,
@@ -127,8 +123,7 @@ impl AIzbikApp {
             lyrics: TrackLyrics::default(),
             cur_pal: initial_pal,
             last_frame: Instant::now(),
-            narrow_show_panel: false,
-            active_tab: DrawerTab::Library,
+            view: AppView::Player,
             search_query: String::new(),
             focus_search: false,
             only_favorites: false,
@@ -251,8 +246,7 @@ impl AIzbikApp {
                 self.config_dirty = true;
             }
             self.trigger_rescan();
-            self.active_tab = DrawerTab::Library;
-            self.narrow_show_panel = true;
+            self.view = AppView::Search;
         }
     }
 
@@ -629,6 +623,10 @@ impl AIzbikApp {
     }
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) && self.view != AppView::Player {
+            self.view = AppView::Player;
+            return;
+        }
         if ctx.wants_keyboard_input() {
             return;
         }
@@ -639,9 +637,8 @@ impl AIzbikApp {
         let mut mute = false;
         let mut shuffle = false;
         let mut repeat = false;
-        let mut open_tab: Option<DrawerTab> = None;
+        let mut go_view: Option<AppView> = None;
         let mut focus_search = false;
-        let mut flip_narrow = false;
 
         ctx.input(|i| {
             if i.key_pressed(egui::Key::Space) {
@@ -669,13 +666,10 @@ impl AIzbikApp {
                 repeat = true;
             }
             if i.key_pressed(egui::Key::L) {
-                open_tab = Some(DrawerTab::Lyrics);
+                go_view = Some(AppView::Lyrics);
             }
             if i.key_pressed(egui::Key::Q) {
-                open_tab = Some(DrawerTab::Queue);
-            }
-            if i.key_pressed(egui::Key::Tab) {
-                flip_narrow = true;
+                go_view = Some(AppView::Queue);
             }
             if i.modifiers.ctrl && i.key_pressed(egui::Key::F) {
                 focus_search = true;
@@ -705,16 +699,11 @@ impl AIzbikApp {
             self.cfg.repeat = self.cfg.repeat.next();
             self.config_dirty = true;
         }
-        if flip_narrow {
-            self.narrow_show_panel = !self.narrow_show_panel;
-        }
-        if let Some(tab) = open_tab {
-            self.active_tab = tab;
-            self.narrow_show_panel = true;
+        if let Some(v) = go_view {
+            self.view = if self.view == v { AppView::Player } else { v };
         }
         if focus_search {
-            self.active_tab = DrawerTab::Library;
-            self.narrow_show_panel = true;
+            self.view = AppView::Search;
             self.focus_search = true;
         }
     }
@@ -729,7 +718,7 @@ impl AIzbikApp {
         visuals.window_fill = pal.surface;
         visuals.extreme_bg_color = pal.surface;
         visuals.faint_bg_color = pal.card;
-        visuals.selection.bg_fill = with_alpha(pal.accent, 0.32);
+        visuals.selection.bg_fill = with_alpha(pal.accent, 0.30);
         visuals.selection.stroke = Stroke::new(1.0, pal.accent);
         visuals.widgets.inactive.bg_fill = pal.pill;
         visuals.widgets.inactive.weak_bg_fill = pal.pill;
@@ -742,7 +731,6 @@ impl AIzbikApp {
         visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, pal.text);
         visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, pal.stroke);
         visuals.override_text_color = Some(pal.text);
-        // Subtle rounded scrollbars
         visuals.widgets.inactive.corner_radius = CornerRadius::same(4);
         visuals.widgets.hovered.corner_radius = CornerRadius::same(4);
         visuals.widgets.active.corner_radius = CornerRadius::same(4);
@@ -785,15 +773,23 @@ impl AIzbikApp {
         if a.add_folder {
             self.add_folder_dialog();
         }
-        if let Some(skin) = a.set_skin {
-            self.cfg.skin = skin;
-            self.config_dirty = true;
+        if let Some(v) = a.open_view {
+            if v == AppView::Search {
+                self.focus_search = true;
+            }
+            self.view = v;
         }
     }
 
     fn handle_panel_actions(&mut self, a: PanelActions) {
-        if let Some(t) = a.set_tab {
-            self.active_tab = t;
+        if a.back_to_player {
+            self.view = AppView::Player;
+        }
+        if a.toggle_play {
+            self.toggle_play();
+        }
+        if a.next {
+            self.play_next(false);
         }
         if let Some(p) = a.play_track {
             self.load_track(p, true);
@@ -922,7 +918,7 @@ impl eframe::App for AIzbikApp {
             self.cfg.yandex_theme,
             self.cfg.dynamic_bg,
         );
-        let lerp_t = (dt * 8.5).clamp(0.0, 1.0);
+        let lerp_t = (dt * 7.0).clamp(0.0, 1.0);
         let pal_differs = self.cur_pal.bg != target_pal.bg
             || self.cur_pal.accent != target_pal.accent
             || self.cur_pal.surface != target_pal.surface
@@ -953,9 +949,8 @@ impl eframe::App for AIzbikApp {
         let playing = self.audio.is_playing();
         let live_level = self.audio.level();
         let glow_color = match self.cfg.skin {
-            crate::model::SkinStyle::Mono => None,
-            crate::model::SkinStyle::SoundCloud => Some(pal.accent),
-            crate::model::SkinStyle::Spotify | crate::model::SkinStyle::Yandex => {
+            SkinStyle::SoundCloud => Some(pal.accent),
+            SkinStyle::Spotify | SkinStyle::Yandex => {
                 if self.cfg.dynamic_bg {
                     self.cover_stats.map(|s| s.dom)
                 } else {
@@ -972,9 +967,6 @@ impl eframe::App for AIzbikApp {
         let lyrics_auto_scroll = cur_lyric_idx != self.last_lyric_idx;
         self.last_lyric_idx = cur_lyric_idx;
 
-        let win_w = ctx.screen_rect().width();
-        let is_wide = win_w >= 740.0;
-
         let mut player_act = None;
         let mut panel_act = None;
 
@@ -982,35 +974,18 @@ impl eframe::App for AIzbikApp {
             .frame(egui::Frame::NONE.fill(pal.bg))
             .show(ctx, |ui| {
                 let outer_rect = ui.max_rect();
-                let gutter = 12.0;
 
-                if is_wide {
-                    // Calm unified two-pane bento layout (zero window resizing!)
-                    let inner = outer_rect.shrink(gutter);
-                    let player_w = (inner.width() * 0.38).clamp(350.0, 470.0);
-                    let left_rect = egui::Rect::from_min_size(
-                        inner.left_top(),
-                        vec2(player_w, inner.height()),
-                    );
-                    let right_rect = egui::Rect::from_min_max(
-                        pos2(left_rect.right() + gutter, inner.top()),
-                        inner.right_bottom(),
-                    );
+                // Calm vertical gradient backdrop matching the active skin
+                let mut bg_mesh = egui::Mesh::default();
+                bg_mesh.colored_vertex(outer_rect.left_top(), pal.bg_top);
+                bg_mesh.colored_vertex(outer_rect.right_top(), pal.bg_top);
+                bg_mesh.colored_vertex(outer_rect.right_bottom(), pal.bg_bottom);
+                bg_mesh.colored_vertex(outer_rect.left_bottom(), pal.bg_bottom);
+                bg_mesh.add_triangle(0, 1, 2);
+                bg_mesh.add_triangle(0, 2, 3);
+                ui.painter().add(bg_mesh);
 
-                    // Left rounded Now Playing card
-                    ui.painter()
-                        .rect_filled(left_rect, CornerRadius::same(20), pal.surface);
-                    ui.painter().rect_stroke(
-                        left_rect,
-                        CornerRadius::same(20),
-                        Stroke::new(1.0, pal.stroke),
-                        StrokeKind::Inside,
-                    );
-                    let mut left_ui = ui.new_child(
-                        egui::UiBuilder::new()
-                            .max_rect(left_rect)
-                            .layout(egui::Layout::top_down(egui::Align::Center)),
-                    );
+                if self.view == AppView::Player {
                     let fav = self
                         .current_path
                         .as_ref()
@@ -1036,36 +1011,28 @@ impl eframe::App for AIzbikApp {
                         show_tech_badge: self.cfg.show_tech_badge,
                         live_level,
                     };
-                    left_ui.set_clip_rect(left_rect);
-                    player_act = Some(render_player(&mut left_ui, &pal, &ps));
-
-                    // Right rounded bento panel
-                    ui.painter()
-                        .rect_filled(right_rect, CornerRadius::same(20), pal.surface);
-                    ui.painter().rect_stroke(
-                        right_rect,
-                        CornerRadius::same(20),
-                        Stroke::new(1.0, pal.stroke),
-                        StrokeKind::Inside,
-                    );
-                    let mut right_ui = ui.new_child(
-                        egui::UiBuilder::new()
-                            .max_rect(right_rect)
-                            .layout(egui::Layout::top_down(egui::Align::Min)),
-                    );
-                    right_ui.set_clip_rect(right_rect);
+                    player_act = Some(render_player(ui, &pal, &ps));
+                } else {
                     let prev_search = self.search_query.clone();
                     let prev_fav = self.only_favorites;
                     let prev_sort = self.sort_order;
                     let focus = std::mem::take(&mut self.focus_search);
+                    let current_track = self
+                        .current_path
+                        .as_ref()
+                        .and_then(|p| self.library.iter().find(|t| &t.path == p));
                     let mut state = PanelState {
-                        tab: self.active_tab,
+                        view: self.view,
                         cfg: &mut self.cfg,
                         library: &self.library,
                         filtered_indices: &self.filtered_indices,
                         queue: &self.queue,
-                        current_track: self.current_path.as_deref(),
+                        current_track,
+                        current_path: self.current_path.as_deref(),
+                        cover: self.cover_tex.as_ref(),
+                        playing,
                         position_sec: pos_sec,
+                        duration_sec: self.current_duration,
                         lyrics: &self.lyrics,
                         search_query: &mut self.search_query,
                         focus_search: focus,
@@ -1076,148 +1043,12 @@ impl eframe::App for AIzbikApp {
                         selected_playlist: &mut self.selected_playlist,
                         lyrics_auto_scroll,
                     };
-                    panel_act = Some(render_drawer(&mut right_ui, &pal, &mut state));
+                    panel_act = Some(render_subview(ui, &pal, &mut state));
                     if self.search_query != prev_search
                         || self.only_favorites != prev_fav
                         || self.sort_order != prev_sort
                     {
                         self.filter_dirty = true;
-                    }
-                } else {
-                    // Narrow responsive mode: single card + bottom switcher pill (no OS jump!)
-                    let switch_h = 46.0;
-                    let card_rect = egui::Rect::from_min_max(
-                        outer_rect.left_top() + vec2(gutter, gutter),
-                        pos2(
-                            outer_rect.right() - gutter,
-                            outer_rect.bottom() - gutter - switch_h,
-                        ),
-                    );
-                    ui.painter()
-                        .rect_filled(card_rect, CornerRadius::same(20), pal.surface);
-                    ui.painter().rect_stroke(
-                        card_rect,
-                        CornerRadius::same(20),
-                        Stroke::new(1.0, pal.stroke),
-                        StrokeKind::Inside,
-                    );
-                    let mut child = ui.new_child(
-                        egui::UiBuilder::new()
-                            .max_rect(card_rect)
-                            .layout(egui::Layout::top_down(egui::Align::Center)),
-                    );
-                    child.set_clip_rect(card_rect);
-
-                    if self.narrow_show_panel {
-                        let prev_search = self.search_query.clone();
-                        let prev_fav = self.only_favorites;
-                        let prev_sort = self.sort_order;
-                        let focus = std::mem::take(&mut self.focus_search);
-                        let mut state = PanelState {
-                            tab: self.active_tab,
-                            cfg: &mut self.cfg,
-                            library: &self.library,
-                            filtered_indices: &self.filtered_indices,
-                            queue: &self.queue,
-                            current_track: self.current_path.as_deref(),
-                            position_sec: pos_sec,
-                            lyrics: &self.lyrics,
-                            search_query: &mut self.search_query,
-                            focus_search: focus,
-                            only_favorites: &mut self.only_favorites,
-                            sort_order: &mut self.sort_order,
-                            scanning: self.scanning,
-                            new_playlist_name: &mut self.new_playlist_name,
-                            selected_playlist: &mut self.selected_playlist,
-                            lyrics_auto_scroll,
-                        };
-                        panel_act = Some(render_drawer(&mut child, &pal, &mut state));
-                        if self.search_query != prev_search
-                            || self.only_favorites != prev_fav
-                            || self.sort_order != prev_sort
-                        {
-                            self.filter_dirty = true;
-                        }
-                    } else {
-                        let fav = self
-                            .current_path
-                            .as_ref()
-                            .map(|p| self.cfg.favorites.contains(p))
-                            .unwrap_or(false);
-                        let ps = PlayerViewState {
-                            track: self.current_track(),
-                            cover: self.cover_tex.as_ref(),
-                            glow_color,
-                            playing,
-                            position_sec: pos_sec,
-                            duration_sec: self.current_duration,
-                            volume: self.cfg.volume,
-                            muted: self.cfg.muted,
-                            speed: self.cfg.speed,
-                            shuffle: self.cfg.shuffle,
-                            repeat: self.cfg.repeat,
-                            favorite: fav,
-                            eq_enabled: self.cfg.eq.enabled,
-                            skin: self.cfg.skin,
-                            waveform: &self.waveform,
-                            waveform_enabled: self.cfg.waveform_enabled,
-                            show_tech_badge: self.cfg.show_tech_badge,
-                            live_level,
-                        };
-                        player_act = Some(render_player(&mut child, &pal, &ps));
-                    }
-
-                    // Bottom mode toggle pill
-                    let sw_w = 216.0;
-                    let sw_rect = egui::Rect::from_center_size(
-                        pos2(outer_rect.center().x, outer_rect.bottom() - gutter - 20.0),
-                        vec2(sw_w, 34.0),
-                    );
-                    ui.painter()
-                        .rect_filled(sw_rect, CornerRadius::same(17), pal.surface);
-                    ui.painter().rect_stroke(
-                        sw_rect,
-                        CornerRadius::same(17),
-                        Stroke::new(1.0, pal.stroke),
-                        StrokeKind::Inside,
-                    );
-                    let anim_p = ui.ctx().animate_bool_responsive(
-                        ui.id().with("narrow_sw"),
-                        self.narrow_show_panel,
-                    );
-                    let pill = egui::Rect::from_min_size(
-                        pos2(sw_rect.left() + 3.0 + anim_p * (sw_w * 0.5 - 3.0), sw_rect.top() + 3.0),
-                        vec2(sw_w * 0.5 - 3.0, 28.0),
-                    );
-                    ui.painter().rect_filled(
-                        pill,
-                        CornerRadius::same(14),
-                        with_alpha(pal.accent, 0.20),
-                    );
-                    let labels = [("Плеер", false), ("Панель", true)];
-                    for (i, (label, target)) in labels.into_iter().enumerate() {
-                        let cell = egui::Rect::from_min_size(
-                            pos2(sw_rect.left() + i as f32 * sw_w * 0.5, sw_rect.top()),
-                            vec2(sw_w * 0.5, 34.0),
-                        );
-                        let resp = ui.interact(cell, ui.id().with(("narrow_btn", i)), Sense::click());
-                        if resp.hovered() {
-                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                        }
-                        ui.painter().text(
-                            cell.center(),
-                            Align2::CENTER_CENTER,
-                            label,
-                            font_med(12.5),
-                            if self.narrow_show_panel == target {
-                                pal.text
-                            } else {
-                                pal.text_2
-                            },
-                        );
-                        if resp.clicked() {
-                            self.narrow_show_panel = target;
-                        }
                     }
                 }
 
@@ -1226,7 +1057,7 @@ impl eframe::App for AIzbikApp {
                     ui.painter().rect_filled(
                         outer_rect,
                         CornerRadius::ZERO,
-                        with_alpha(pal.bg, 0.80),
+                        with_alpha(pal.bg, 0.82),
                     );
                     ui.painter().text(
                         outer_rect.center(),
@@ -1243,7 +1074,7 @@ impl eframe::App for AIzbikApp {
                         let f = font_reg(12.5);
                         let g = ui.painter().layout_no_wrap(msg.clone(), f.clone(), Color32::WHITE);
                         let r = egui::Rect::from_center_size(
-                            pos2(outer_rect.center().x, outer_rect.bottom() - 28.0),
+                            pos2(outer_rect.center().x, outer_rect.bottom() - 82.0),
                             vec2(g.size().x + 28.0, 32.0),
                         );
                         ui.painter().rect_filled(

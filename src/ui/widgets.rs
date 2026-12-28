@@ -19,7 +19,6 @@ pub enum IconKind {
     Volume,
     VolumeLow,
     Muted,
-    Library,
     Queue,
     Lyrics,
     Sliders,
@@ -31,6 +30,7 @@ pub enum IconKind {
     Trash,
     ChevronUp,
     ChevronDown,
+    Back,
     Search,
 }
 
@@ -252,11 +252,6 @@ pub fn draw_icon(painter: &Painter, center: Pos2, size: f32, kind: IconKind, col
                 }
             }
         }
-        IconKind::Library => {
-            draw_polyline_round(painter, vec![pt(4.5, 6.5), pt(19.5, 6.5)], s);
-            draw_polyline_round(painter, vec![pt(4.5, 12.0), pt(19.5, 12.0)], s);
-            draw_polyline_round(painter, vec![pt(4.5, 17.5), pt(19.5, 17.5)], s);
-        }
         IconKind::Queue => {
             draw_polyline_round(painter, vec![pt(4.0, 6.5), pt(20.0, 6.5)], s);
             draw_polyline_round(painter, vec![pt(4.0, 12.0), pt(13.5, 12.0)], s);
@@ -338,6 +333,9 @@ pub fn draw_icon(painter: &Painter, center: Pos2, size: f32, kind: IconKind, col
         }
         IconKind::ChevronDown => {
             draw_polyline_round(painter, vec![pt(6.5, 9.5), pt(12.0, 15.0), pt(17.5, 9.5)], s);
+        }
+        IconKind::Back => {
+            draw_polyline_round(painter, vec![pt(14.5, 6.0), pt(8.5, 12.0), pt(14.5, 18.0)], s);
         }
         IconKind::Search => {
             painter.circle_stroke(pt(10.6, 10.6), 5.6 * sc, s);

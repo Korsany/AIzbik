@@ -90,15 +90,14 @@ pub struct Playlist {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub enum SkinStyle {
     #[default]
-    Mono,
+    #[serde(alias = "Mono")]
     Spotify,
     Yandex,
     SoundCloud,
 }
 
 impl SkinStyle {
-    pub const ALL: [SkinStyle; 4] = [
-        SkinStyle::Mono,
+    pub const ALL: [SkinStyle; 3] = [
         SkinStyle::Spotify,
         SkinStyle::Yandex,
         SkinStyle::SoundCloud,
@@ -106,7 +105,6 @@ impl SkinStyle {
 
     pub fn label(self) -> &'static str {
         match self {
-            SkinStyle::Mono => "Mono",
             SkinStyle::Spotify => "Spotify",
             SkinStyle::Yandex => "Яндекс",
             SkinStyle::SoundCloud => "SoundCloud",
@@ -160,31 +158,26 @@ impl RepeatMode {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DrawerTab {
-    Library,
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AppView {
+    #[default]
+    Player,
+    Search,
     Queue,
     Playlists,
     Lyrics,
     Settings,
 }
 
-impl DrawerTab {
-    pub const ALL: [DrawerTab; 5] = [
-        DrawerTab::Library,
-        DrawerTab::Queue,
-        DrawerTab::Playlists,
-        DrawerTab::Lyrics,
-        DrawerTab::Settings,
-    ];
-
-    pub fn label(self) -> &'static str {
+impl AppView {
+    pub fn title(self) -> &'static str {
         match self {
-            DrawerTab::Library => "Медиатека",
-            DrawerTab::Queue => "Очередь",
-            DrawerTab::Playlists => "Плейлисты",
-            DrawerTab::Lyrics => "Текст",
-            DrawerTab::Settings => "Звук и вид",
+            AppView::Player => "AIzbik",
+            AppView::Search => "Поиск и медиатека",
+            AppView::Queue => "Очередь",
+            AppView::Playlists => "Плейлисты",
+            AppView::Lyrics => "Текст песни",
+            AppView::Settings => "Звук и оформление",
         }
     }
 }
@@ -329,7 +322,7 @@ pub struct AppConfig {
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
-            skin: SkinStyle::Mono,
+            skin: SkinStyle::Spotify,
             yandex_theme: YandexTheme::Dark,
             volume: 0.78,
             muted: false,
