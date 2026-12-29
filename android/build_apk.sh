@@ -19,6 +19,7 @@ CC_aarch64_linux_android="${NDK}/aarch64-linux-android26-clang" \
 CXX_aarch64_linux_android="${NDK}/aarch64-linux-android26-clang++" \
 AR_aarch64_linux_android="${NDK}/llvm-ar" \
 CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="${NDK}/aarch64-linux-android26-clang" \
+RUSTFLAGS="-C link-arg=-lc++_static -C link-arg=-lc++abi" \
 cargo build --manifest-path "${ROOT}/Cargo.toml" --lib --release --target aarch64-linux-android
 
 echo "[2/5] Compiling thin Java wrapper..."
