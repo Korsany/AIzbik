@@ -307,14 +307,24 @@ fn styled_text_input(
             .max_rect(inner_rect)
             .layout(Layout::left_to_right(Align::Center)),
     );
-    let resp = child.add(
-        egui::TextEdit::singleline(text)
-            .frame(false)
-            .hint_text(RichText::new(hint).color(pal.text_2).font(font_reg(13.0)))
-            .font(font_reg(13.5))
-            .text_color(pal.text)
-            .desired_width(inner_rect.width()),
-    );
+    let mut out = egui::TextEdit::singleline(text)
+        .frame(false)
+        .hint_text(RichText::new(hint).color(pal.text_2).font(font_reg(13.0)))
+        .font(font_reg(13.5))
+        .text_color(pal.text)
+        .desired_width(inner_rect.width())
+        .show(&mut child);
+    let resp = out.response;
+    #[cfg(target_os = "android")]
+    if resp.has_focus() {
+        let end = egui::text::CCursor::new(text.chars().count());
+        out.state
+            .cursor
+            .set_char_range(Some(egui::text::CCursorRange::one(end)));
+        out.state.store(ui.ctx(), resp.id);
+    }
+    #[cfg(not(target_os = "android"))]
+    let _ = &mut out;
     if focus {
         resp.request_focus();
     }
