@@ -19,6 +19,7 @@ static INSETS: Mutex<(f32, f32)> = Mutex::new((28.0, 16.0)); // (top_dp, bottom_
 static MEDIA_TX: OnceLock<Mutex<Option<Sender<MediaKeyCmd>>>> = OnceLock::new();
 static KEYBOARD_OPEN: Mutex<bool> = Mutex::new(false);
 static IME_STATE: Mutex<(Option<String>, bool)> = Mutex::new((None, false));
+static VK_COOKIE: Mutex<Option<String>> = Mutex::new(None);
 
 pub fn init_bridge(app: &android_activity::AndroidApp) {
     if let Some(p) = app.internal_data_path() {
@@ -162,6 +163,35 @@ pub fn open_url(url: &str) {
         "(Ljava/lang/String;)V",
         &[JValue::Object(&j_url)],
     );
+}
+
+pub fn open_vk_login() {
+    let Some(bridge) = BRIDGE.get() else {
+        return;
+    };
+    let Ok(mut env) = bridge.vm.attach_current_thread() else {
+        return;
+    };
+    let _ = env.call_method(bridge.activity.as_obj(), "openVkLogin", "()V", &[]);
+}
+
+pub fn take_vk_cookie() -> Option<String> {
+    VK_COOKIE.lock().ok()?.take()
+}
+
+/// Called from Java VkLoginActivity once WebView captures a valid `remixsid` cookie.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_ru_korsany_aizbik_MainActivity_nativeOnVkCookie(
+    mut env: jni::JNIEnv<'_>,
+    _cls: JClass<'_>,
+    cookie: JString<'_>,
+) {
+    if let Ok(s) = env.get_string(&cookie) {
+        let rust_s: String = s.into();
+        if let Ok(mut g) = VK_COOKIE.lock() {
+            *g = Some(rust_s);
+        }
+    }
 }
 
 /// Called from Java MainActivity when system bar insets change (values in dp).

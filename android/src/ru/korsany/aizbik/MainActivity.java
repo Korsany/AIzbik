@@ -36,6 +36,7 @@ public class MainActivity extends NativeActivity {
     private static native void nativeSetInsets(float topDp, float bottomDp);
     private static native void nativeOnTextChanged(String text);
     private static native void nativeOnTextSubmit();
+    public static native void nativeOnVkCookie(String cookie);
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -199,6 +200,16 @@ public class MainActivity extends NativeActivity {
             try {
                 Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
                 intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(intent);
+            } catch (Exception ignored) {
+            }
+        });
+    }
+
+    public void openVkLogin() {
+        runOnUiThread(() -> {
+            try {
+                Intent intent = new Intent(this, VkLoginActivity.class);
                 startActivity(intent);
             } catch (Exception ignored) {
             }

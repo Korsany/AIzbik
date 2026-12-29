@@ -2,16 +2,13 @@ use crate::library::data_dir;
 use crate::model::{OnlineSource, Track};
 use crate::soundcloud::{self, ScTrack};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::fs;
 use std::path::PathBuf;
 use std::time::Duration;
 
-const VK_API_BASE: &str = "https://api.vk.com/method";
-const VK_API_VERSION: &str = "5.131";
-const VK_UA: &str = "KateMobileAndroid/56 lite-460 (Android 4.4.2; SDK 19; x86; unknown Android SDK built for x86; en)";
-
-/// Standard Kate Mobile implicit OAuth flow (gives `audio` scope without embedding a WebView).
-pub const OAUTH_URL: &str = "https://oauth.vk.com/authorize?client_id=2685278&scope=audio,offline&redirect_uri=https://oauth.vk.com/blank.html&display=page&response_type=token&v=5.131";
+pub const VK_WEB_URL: &str = "https://vk.ru";
+const VK_UA: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VkTrack {
@@ -68,26 +65,126 @@ pub fn clear_cache() {
     let _ = fs::remove_file(cache_path());
 }
 
-/// Extracts `access_token` from either a raw token string or a full redirect URL (`#access_token=...&...`).
-pub fn extract_token(raw: &str) -> Option<String> {
-    let s = raw.trim();
+/// Normalizes a pasted `remixsid` value or full `Cookie:` header into a clean cookie string.
+pub fn extract_cookie(raw: &str) -> Option<String> {
+    let s = raw.trim().trim_start_matches("Cookie:").trim_start_matches("cookie:").trim();
     if s.is_empty() {
         return None;
     }
-    if let Some(pos) = s.find("access_token=") {
-        let rest = &s[pos + "access_token=".len()..];
-        let tok = rest.split(['&', '#', ' ', '\n', '\r']).next()?.trim();
-        if tok.len() >= 16 {
-            return Some(tok.to_string());
+
+    // If user pasted a full cookie header (contains '='), keep remixsid + useful companion cookies
+    if s.contains("remixsid=") {
+        let mut parts = Vec::new();
+        let mut has_valid_sid = false;
+        for pair in s.split(';') {
+            let p = pair.trim();
+            let Some((k, v)) = p.split_once('=') else {
+                continue;
+            };
+            let k = k.trim();
+            let v = v.trim();
+            if v.is_empty() || v == "DELETED" {
+                continue;
+            }
+            if k == "remixsid" {
+                if v.len() >= 16 {
+                    has_valid_sid = true;
+                    parts.push(format!("remixsid={v}"));
+                }
+            } else if matches!(k, "remixnsid" | "p" | "remixlang" | "remixstid" | "remixstlid") {
+                parts.push(format!("{k}={v}"));
+            }
+        }
+        if has_valid_sid {
+            return Some(parts.join("; "));
         }
         return None;
     }
-    let cleaned = s.trim_matches(['"', '\'', ' ']);
-    if cleaned.len() >= 16 && !cleaned.contains(' ') {
-        Some(cleaned.to_string())
+
+    // Plain remixsid value pasted directly
+    let val = s.trim_matches(['"', '\'', ' ', ';']);
+    if val.len() >= 16 && !val.contains(' ') && !val.contains("access_token") {
+        Some(format!("remixsid={val}"))
     } else {
         None
     }
+}
+
+/// Windows-1251 -> UTF-8 decoder (VK's `al_audio.php` returns `charset=windows-1251`).
+fn decode_win1251(bytes: &[u8]) -> String {
+    // Upper 128 bytes mapping for Windows-1251
+    const MAP: [char; 128] = [
+        '\u{0402}', '\u{0403}', '\u{201A}', '\u{0453}', '\u{201E}', '\u{2026}', '\u{2020}', '\u{2021}',
+        '\u{20AC}', '\u{2030}', '\u{0409}', '\u{2039}', '\u{040A}', '\u{040C}', '\u{040B}', '\u{040F}',
+        '\u{0452}', '\u{2018}', '\u{2019}', '\u{201C}', '\u{201D}', '\u{2022}', '\u{2013}', '\u{2014}',
+        ' ',        '\u{2122}', '\u{0459}', '\u{203A}', '\u{045A}', '\u{045C}', '\u{045B}', '\u{045F}',
+        '\u{00A0}', '\u{040E}', '\u{045E}', '\u{0408}', '\u{00A4}', '\u{0490}', '\u{00A6}', '\u{00A7}',
+        '\u{0401}', '\u{00A9}', '\u{0404}', '\u{00AB}', '\u{00AC}', '\u{00AD}', '\u{00AE}', '\u{0407}',
+        '\u{00B0}', '\u{00B1}', '\u{0406}', '\u{0456}', '\u{0491}', '\u{00B5}', '\u{00B6}', '\u{00B7}',
+        '\u{0451}', '\u{2116}', '\u{0454}', '\u{00BB}', '\u{0458}', '\u{0405}', '\u{0455}', '\u{0457}',
+        '\u{0410}', '\u{0411}', '\u{0412}', '\u{0413}', '\u{0414}', '\u{0415}', '\u{0416}', '\u{0417}',
+        '\u{0418}', '\u{0419}', '\u{041A}', '\u{041B}', '\u{041C}', '\u{041D}', '\u{041E}', '\u{041F}',
+        '\u{0420}', '\u{0421}', '\u{0422}', '\u{0423}', '\u{0424}', '\u{0425}', '\u{0426}', '\u{0427}',
+        '\u{0428}', '\u{0429}', '\u{042A}', '\u{042B}', '\u{042C}', '\u{042D}', '\u{042E}', '\u{042F}',
+        '\u{0430}', '\u{0431}', '\u{0432}', '\u{0433}', '\u{0434}', '\u{0435}', '\u{0436}', '\u{0437}',
+        '\u{0438}', '\u{0439}', '\u{043A}', '\u{043B}', '\u{043C}', '\u{043D}', '\u{043E}', '\u{043F}',
+        '\u{0440}', '\u{0441}', '\u{0442}', '\u{0443}', '\u{0444}', '\u{0445}', '\u{0446}', '\u{0447}',
+        '\u{0448}', '\u{0449}', '\u{044A}', '\u{044B}', '\u{044C}', '\u{044D}', '\u{044E}', '\u{044F}',
+    ];
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        if b < 128 {
+            out.push(b as char);
+        } else {
+            out.push(MAP[(b - 128) as usize]);
+        }
+    }
+    out
+}
+
+fn decode_vk_body(bytes: &[u8], content_type: &str) -> String {
+    let ct = content_type.to_lowercase();
+    if ct.contains("1251") {
+        return decode_win1251(bytes);
+    }
+    match std::str::from_utf8(bytes) {
+        Ok(s) => s.to_string(),
+        Err(_) => decode_win1251(bytes),
+    }
+}
+
+fn decode_html_entities(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(amp) = rest.find('&') {
+        out.push_str(&rest[..amp]);
+        let after = &rest[amp..];
+        if let Some(semi) = after.find(';').filter(|&i| i <= 10) {
+            let ent = &after[1..semi];
+            let decoded = match ent {
+                "amp" => Some('&'),
+                "lt" => Some('<'),
+                "gt" => Some('>'),
+                "quot" => Some('"'),
+                "apos" => Some('\''),
+                "nbsp" => Some(' '),
+                _ if ent.starts_with("#x") || ent.starts_with("#X") => {
+                    u32::from_str_radix(&ent[2..], 16).ok().and_then(char::from_u32)
+                }
+                _ if ent.starts_with('#') => ent[1..].parse::<u32>().ok().and_then(char::from_u32),
+                _ => None,
+            };
+            if let Some(ch) = decoded {
+                out.push(ch);
+                rest = &after[semi + 1..];
+                continue;
+            }
+        }
+        out.push('&');
+        rest = &after[1..];
+    }
+    out.push_str(rest);
+    out
 }
 
 fn agent() -> ureq::Agent {
@@ -97,205 +194,317 @@ fn agent() -> ureq::Agent {
         .new_agent()
 }
 
-fn url_encode(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() * 2);
-    for b in s.bytes() {
-        match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                out.push(b as char);
+fn fetch_user_profile(cookie: &str) -> Result<(i64, String), String> {
+    let ag = agent();
+    let resp = ag
+        .get("https://vk.ru/feed")
+        .header("User-Agent", VK_UA)
+        .header("Cookie", cookie)
+        .header("Accept-Language", "ru-RU,ru;q=0.9")
+        .call()
+        .map_err(|e| format!("VK недоступен: {e}"))?;
+
+    let ct = resp
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+    let bytes = resp
+        .into_body()
+        .read_to_vec()
+        .map_err(|e| format!("Ошибка чтения ответа VK: {e}"))?;
+    let html = decode_vk_body(&bytes, &ct);
+
+    let uid = find_first_i64(&html, &["/audios", "\"uid\":", "vk.id=", "\"user_id\":", "id: "])
+        .filter(|&id| id > 0)
+        .ok_or_else(|| "Сессия VK недействительна или истекла — войди заново".to_string())?;
+
+    let name = find_between(&html, "class=\"top_profile_name\">", "<")
+        .or_else(|| find_between(&html, "\"name\":\"", "\""))
+        .map(|s| decode_html_entities(s.trim()))
+        .filter(|s| !s.is_empty() && s.len() < 64)
+        .unwrap_or_else(|| format!("VK id{uid}"));
+
+    Ok((uid, name))
+}
+
+fn find_first_i64(hay: &str, markers: &[&str]) -> Option<i64> {
+    for m in markers {
+        let mut rest = hay;
+        while let Some(pos) = rest.find(m) {
+            let after = &rest[pos + m.len()..];
+            let digits: String = after
+                .chars()
+                .skip_while(|c| c.is_whitespace())
+                .take_while(|c| c.is_ascii_digit())
+                .collect();
+            if digits.len() >= 4
+                && let Ok(v) = digits.parse::<i64>()
+                && v > 0
+            {
+                return Some(v);
             }
-            b' ' => out.push_str("%20"),
-            _ => out.push_str(&format!("%{b:02X}")),
+            rest = after;
         }
+    }
+    None
+}
+
+fn find_between<'a>(hay: &'a str, start: &str, end: &str) -> Option<&'a str> {
+    let s = hay.find(start)? + start.len();
+    let e = hay[s..].find(end)? + s;
+    Some(&hay[s..e])
+}
+
+fn parse_al_json(raw: &str) -> Result<Value, String> {
+    let clean = raw
+        .trim_start()
+        .strip_prefix("<!--")
+        .unwrap_or(raw.trim_start());
+    serde_json::from_str::<Value>(clean)
+        .map_err(|e| format!("VK вернул неожиданный формат (сессия истекла?): {e}"))
+}
+
+fn parse_audio_tuple(item: &Value) -> Option<VkTrack> {
+    let arr = item.as_array()?;
+    let id = arr.first()?.as_i64()?;
+    let owner_id = arr.get(1)?.as_i64()?;
+    let title = decode_html_entities(arr.get(3)?.as_str()?.trim());
+    let artist = decode_html_entities(arr.get(4)?.as_str()?.trim());
+    let duration_sec = arr.get(5).and_then(|v| v.as_u64()).unwrap_or(0);
+    if title.is_empty() {
+        return None;
+    }
+    Some(VkTrack {
+        id,
+        owner_id,
+        artist,
+        title,
+        duration_sec,
+    })
+}
+
+fn fetch_al_section(
+    cookie: &str,
+    owner_id: i64,
+    playlist_id: i64,
+    access_hash: &str,
+    max_items: usize,
+) -> Result<Vec<VkTrack>, String> {
+    let ag = agent();
+    let mut tracks = Vec::new();
+    let mut offset = 0usize;
+
+    loop {
+        let form = format!(
+            "al=1&act=load_section&owner_id={owner_id}&playlist_id={playlist_id}&access_hash={access_hash}&type=playlist&offset={offset}&claim=0&is_loading_all=1"
+        );
+        let resp = ag
+            .post("https://vk.ru/al_audio.php?act=load_section")
+            .header("User-Agent", VK_UA)
+            .header("Cookie", cookie)
+            .header("X-Requested-With", "XMLHttpRequest")
+            .header("Content-Type", "application/x-www-form-urlencoded")
+            .header("Origin", "https://vk.ru")
+            .header("Referer", &format!("https://vk.ru/audios{owner_id}"))
+            .send(form.as_str())
+            .map_err(|e| format!("Ошибка запроса к VK: {e}"))?;
+
+        let ct = resp
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_string();
+        let bytes = resp
+            .into_body()
+            .read_to_vec()
+            .map_err(|e| format!("Ошибка чтения списка VK: {e}"))?;
+        let text = decode_vk_body(&bytes, &ct);
+        let json = parse_al_json(&text)?;
+
+        let data = json
+            .get("payload")
+            .and_then(|p| p.get(1))
+            .and_then(|p| p.get(0));
+        let Some(data) = data else {
+            break;
+        };
+
+        let Some(list) = data.get("list").and_then(|v| v.as_array()) else {
+            break;
+        };
+        if list.is_empty() {
+            break;
+        }
+        for item in list {
+            if let Some(vt) = parse_audio_tuple(item) {
+                tracks.push(vt);
+            }
+        }
+        if tracks.len() >= max_items {
+            break;
+        }
+        let has_more = data
+            .get("hasMore")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0)
+            != 0;
+        let next_off = data
+            .get("nextOffset")
+            .and_then(|v| v.as_u64())
+            .map(|v| v as usize)
+            .unwrap_or(offset + list.len());
+        if !has_more || next_off <= offset {
+            break;
+        }
+        offset = next_off;
+        std::thread::sleep(Duration::from_millis(200));
+    }
+
+    Ok(tracks)
+}
+
+/// Fallback parser for `https://m.vk.ru/audio` (UTF-8 mobile HTML).
+fn fetch_mobile_html_tracks(cookie: &str) -> Result<Vec<VkTrack>, String> {
+    let ag = agent();
+    let resp = ag
+        .get("https://m.vk.ru/audio")
+        .header("User-Agent", VK_UA)
+        .header("Cookie", cookie)
+        .header("Accept-Language", "ru-RU,ru;q=0.9")
+        .call()
+        .map_err(|e| format!("Ошибка m.vk.ru: {e}"))?;
+    let html = resp
+        .into_body()
+        .read_to_string()
+        .map_err(|e| format!("Ошибка чтения m.vk.ru: {e}"))?;
+
+    let mut out = Vec::new();
+    let needle = "data-audio=\"";
+    let mut rest = html.as_str();
+    while let Some(pos) = rest.find(needle) {
+        let after = &rest[pos + needle.len()..];
+        let Some(end) = after.find('"') else {
+            break;
+        };
+        let raw_attr = decode_html_entities(&after[..end]);
+        if let Ok(val) = serde_json::from_str::<Value>(&raw_attr)
+            && let Some(vt) = parse_audio_tuple(&val)
+        {
+            out.push(vt);
+        }
+        rest = &after[end + 1..];
+    }
+    Ok(out)
+}
+
+fn fetch_playlists_meta(cookie: &str, uid: i64) -> Vec<(i64, i64, String, String)> {
+    let ag = agent();
+    let url = format!("https://vk.ru/audios{uid}?section=playlists");
+    let Ok(resp) = ag
+        .get(&url)
+        .header("User-Agent", VK_UA)
+        .header("Cookie", cookie)
+        .call()
+    else {
+        return Vec::new();
+    };
+    let ct = resp
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+    let Ok(bytes) = resp.into_body().read_to_vec() else {
+        return Vec::new();
+    };
+    let html = decode_vk_body(&bytes, &ct);
+
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let needle = "audio_playlist";
+    let mut rest = html.as_str();
+    while let Some(pos) = rest.find(needle) {
+        let after = &rest[pos + needle.len()..];
+        let Some(us) = after.find('_') else {
+            rest = after;
+            continue;
+        };
+        let owner_s = &after[..us];
+        let Ok(owner_id) = owner_s.parse::<i64>() else {
+            rest = after;
+            continue;
+        };
+        let id_rest = &after[us + 1..];
+        let id_len = id_rest.chars().take_while(|c| c.is_ascii_digit()).count();
+        if id_len == 0 {
+            rest = after;
+            continue;
+        }
+        let Ok(pid) = id_rest[..id_len].parse::<i64>() else {
+            rest = after;
+            continue;
+        };
+        if pid <= 0 || !seen.insert((owner_id, pid)) {
+            rest = &id_rest[id_len..];
+            continue;
+        }
+        let chunk = &id_rest[id_len..id_rest.len().min(id_len + 600)];
+        let access_hash = find_between(chunk, "access_hash=", "&")
+            .or_else(|| find_between(chunk, "access_hash=", "\""))
+            .or_else(|| find_between(chunk, "/", "\""))
+            .filter(|h| h.len() >= 10 && h.chars().all(|c| c.is_ascii_hexdigit()))
+            .unwrap_or("")
+            .to_string();
+        let title = find_between(chunk, "audio_item__title", "</a>")
+            .and_then(|s| s.split('>').nth(1))
+            .map(|s| decode_html_entities(s.trim()))
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| format!("Плейлист {pid}"));
+        out.push((owner_id, pid, access_hash, title));
+        if out.len() >= 20 {
+            break;
+        }
+        rest = &id_rest[id_len..];
     }
     out
 }
 
-#[derive(Deserialize)]
-struct VkEnvelope<T> {
-    response: Option<T>,
-    error: Option<VkApiError>,
-}
+/// Validates `remixsid` cookie and fetches user's saved music & playlists (no Kate Mobile API quota!).
+pub fn sync_account(cookie: &str) -> Result<VkCache, String> {
+    let (uid, user_name) = fetch_user_profile(cookie)?;
 
-#[derive(Deserialize)]
-struct VkApiError {
-    error_code: i32,
-    error_msg: String,
-}
-
-fn map_vk_error(err: VkApiError) -> String {
-    match err.error_code {
-        5 => "Токен VK недействителен или устарел — войди заново".to_string(),
-        9 => "Слишком много запросов к VK — подожди минуту".to_string(),
-        14 => "VK запросил капчу — попробуй позже или без VPN".to_string(),
-        15 | 201 | 203 => "Нет доступа к аудиозаписям (проверь права токена)".to_string(),
-        25 => "Нужно подтвердить вход в VK (токен требует ре-авторизации)".to_string(),
-        _ => format!("Ошибка VK ({}): {}", err.error_code, err.error_msg),
+    let mut tracks = fetch_al_section(cookie, uid, -1, "", 1000).unwrap_or_default();
+    if tracks.is_empty() {
+        tracks = fetch_mobile_html_tracks(cookie)?;
     }
-}
-
-fn vk_get<T: for<'de> Deserialize<'de>>(
-    method: &str,
-    params: &[(&str, String)],
-    token: &str,
-) -> Result<T, String> {
-    let mut query = format!(
-        "access_token={}&v={VK_API_VERSION}",
-        url_encode(token)
-    );
-    for (k, v) in params {
-        query.push('&');
-        query.push_str(k);
-        query.push('=');
-        query.push_str(&url_encode(v));
-    }
-    let url = format!("{VK_API_BASE}/{method}?{query}");
-    let env: VkEnvelope<T> = agent()
-        .get(&url)
-        .header("User-Agent", VK_UA)
-        .call()
-        .map_err(|e| format!("VK недоступен: {e}"))?
-        .body_mut()
-        .read_json()
-        .map_err(|e| format!("Ошибка ответа VK: {e}"))?;
-
-    if let Some(err) = env.error {
-        return Err(map_vk_error(err));
-    }
-    env.response
-        .ok_or_else(|| "Пустой ответ от VK".to_string())
-}
-
-#[derive(Deserialize)]
-struct VkUser {
-    id: i64,
-    first_name: String,
-    last_name: String,
-}
-
-#[derive(Deserialize)]
-struct VkList<T> {
-    #[serde(default = "Vec::new")]
-    items: Vec<T>,
-}
-
-#[derive(Deserialize)]
-struct RawVkAudio {
-    id: i64,
-    owner_id: i64,
-    #[serde(default)]
-    artist: String,
-    #[serde(default)]
-    title: String,
-    #[serde(default)]
-    duration: u64,
-}
-
-#[derive(Deserialize)]
-struct RawVkPlaylist {
-    id: i64,
-    owner_id: i64,
-    #[serde(default)]
-    access_key: String,
-    #[serde(default)]
-    title: String,
-    #[serde(default)]
-    count: usize,
-}
-
-fn fetch_audio_list(
-    token: &str,
-    owner_id: i64,
-    playlist_id: Option<(i64, &str)>,
-    max_items: usize,
-) -> Result<Vec<VkTrack>, String> {
-    let mut all = Vec::new();
-    let mut offset = 0usize;
-    let page = 200usize;
-
-    while all.len() < max_items {
-        let mut params = vec![
-            ("owner_id", owner_id.to_string()),
-            ("count", page.to_string()),
-            ("offset", offset.to_string()),
-        ];
-        if let Some((pid, akey)) = playlist_id {
-            params.push(("album_id", pid.to_string()));
-            if !akey.is_empty() {
-                params.push(("access_key", akey.to_string()));
-            }
-        }
-        let resp: VkList<RawVkAudio> = vk_get("audio.get", &params, token)?;
-        let fetched = resp.items.len();
-        for a in resp.items {
-            if a.title.trim().is_empty() {
-                continue;
-            }
-            all.push(VkTrack {
-                id: a.id,
-                owner_id: a.owner_id,
-                artist: a.artist.trim().to_string(),
-                title: a.title.trim().to_string(),
-                duration_sec: a.duration,
-            });
-        }
-        if fetched < page {
-            break;
-        }
-        offset += page;
-        // Small pause to avoid VK flood/captcha triggers
-        std::thread::sleep(Duration::from_millis(180));
-    }
-
-    Ok(all)
-}
-
-/// Validates token, fetches user's profile, saved music ("Моя музыка"), and playlists (metadata only).
-pub fn sync_account(token: &str) -> Result<VkCache, String> {
-    let users: Vec<VkUser> = vk_get("users.get", &[], token)?;
-    let user = users
-        .into_iter()
-        .next()
-        .ok_or_else(|| "VK не вернул профиль пользователя".to_string())?;
-    let user_name = format!("{} {}", user.first_name, user.last_name)
-        .trim()
-        .to_string();
-
-    let tracks = fetch_audio_list(token, user.id, None, 1000)?;
 
     let mut playlists = Vec::new();
-    let pl_params = [
-        ("owner_id", user.id.to_string()),
-        ("count", "50".to_string()),
-    ];
-    if let Ok(pl_resp) = vk_get::<VkList<RawVkPlaylist>>("audio.getPlaylists", &pl_params, token) {
-        for pl in pl_resp.items.into_iter().take(25) {
-            std::thread::sleep(Duration::from_millis(180));
-            let pl_tracks = fetch_audio_list(
-                token,
-                pl.owner_id,
-                Some((pl.id, &pl.access_key)),
-                400,
-            )
-            .unwrap_or_default();
-            let count = if pl_tracks.is_empty() {
-                pl.count
-            } else {
-                pl_tracks.len()
-            };
+    for (owner_id, pid, hash, title) in fetch_playlists_meta(cookie, uid) {
+        std::thread::sleep(Duration::from_millis(200));
+        if let Ok(pl_tracks) = fetch_al_section(cookie, owner_id, pid, &hash, 400)
+            && !pl_tracks.is_empty()
+        {
+            let count = pl_tracks.len();
             playlists.push(VkPlaylist {
-                id: pl.id,
-                owner_id: pl.owner_id,
-                access_key: pl.access_key,
-                title: pl.title,
+                id: pid,
+                owner_id,
+                access_key: hash,
+                title,
                 count,
                 tracks: pl_tracks,
             });
         }
     }
 
+    if tracks.is_empty() && playlists.is_empty() {
+        return Err("Не удалось прочитать треки из VK — проверь куку remixsid".to_string());
+    }
+
     let cache = VkCache {
-        user_id: user.id,
+        user_id: uid,
         user_name,
         tracks,
         playlists,
@@ -426,7 +635,6 @@ pub fn resolve_and_download(vk: &VkTrack, source: OnlineSource) -> Result<Track,
         OnlineSource::Hitmo => try_hitmo(&mut best),
         OnlineSource::Auto => {
             try_sc(&mut best);
-            // If SoundCloud failed or match wasn't strong enough, also try Hitmo
             if best.as_ref().map(|(s, _)| *s < 3.4).unwrap_or(true) {
                 try_hitmo(&mut best);
             }
@@ -441,7 +649,6 @@ pub fn resolve_and_download(vk: &VkTrack, source: OnlineSource) -> Result<Track,
     };
 
     let mut track = soundcloud::download_and_cache(&chosen)?;
-    // Preserve clean VK metadata (artist/title/duration) while keeping source album badge
     if !vk.title.is_empty() {
         track.title = vk.title.clone();
     }

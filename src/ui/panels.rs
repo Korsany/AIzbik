@@ -1885,30 +1885,45 @@ fn render_settings(
                         }
                     });
                 } else {
-                    ui.label(
-                        RichText::new(
-                            "1. Открой вход VK в браузере и нажми «Разрешить».\n2. Скопируй адресную строку (или access_token) и вставь ниже.",
-                        )
-                        .font(font_reg(12.0))
-                        .color(pal.text_2),
-                    );
-                    ui.add_space(8.0);
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
-                        if pill_button(ui, "Открыть вход VK", true, pal).clicked() {
-                            open_external_url(ui.ctx(), crate::vk::OAUTH_URL);
+                    #[cfg(target_os = "android")]
+                    {
+                        ui.label(
+                            RichText::new(
+                                "Нажми «Войти в VK» — откроется встроенный вход (как в Moozza). Сессия подтянется автоматически.",
+                            )
+                            .font(font_reg(12.0))
+                            .color(pal.text_2),
+                        );
+                        ui.add_space(8.0);
+                        if pill_button(ui, "Войти в VK", true, pal).clicked() && !st.vk_syncing {
+                            crate::android::open_vk_login();
                         }
-                        if pill_button(ui, "Скопировать ссылку", false, pal).clicked() {
-                            ui.ctx().copy_text(crate::vk::OAUTH_URL.to_string());
-                        }
-                    });
-                    ui.add_space(8.0);
+                        ui.add_space(8.0);
+                    }
+                    #[cfg(not(target_os = "android"))]
+                    {
+                        ui.label(
+                            RichText::new(
+                                "1. Открой vk.ru и войди в аккаунт.\n2. F12 → Application → Cookies → скопируй значение remixsid и вставь ниже.",
+                            )
+                            .font(font_reg(12.0))
+                            .color(pal.text_2),
+                        );
+                        ui.add_space(8.0);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                            if pill_button(ui, "Открыть vk.ru", true, pal).clicked() {
+                                open_external_url(ui.ctx(), crate::vk::VK_WEB_URL);
+                            }
+                        });
+                        ui.add_space(8.0);
+                    }
                     ui.horizontal(|ui| {
                         let w = (ui.available_width() - 108.0).max(120.0);
                         let (_, submit) = styled_text_input(
                             ui,
                             st.vk_token_input,
-                            "Вставь ссылку или токен...",
+                            "Вставь remixsid или Cookie...",
                             false,
                             w,
                             36.0,
@@ -1929,7 +1944,7 @@ fn render_settings(
                     }
                     ui.add_space(4.0);
                     ui.label(
-                        RichText::new("Токен хранится только локально на твоём устройстве.")
+                        RichText::new("Сессия хранится только локально. Без квоты 2222.")
                             .font(font_reg(11.0))
                             .color(pal.text_2),
                     );

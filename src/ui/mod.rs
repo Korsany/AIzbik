@@ -250,8 +250,8 @@ impl AIzbikApp {
         if self.vk_syncing {
             return;
         }
-        let Some(token) = crate::vk::extract_token(&raw_or_token) else {
-            self.vk_error = Some("Не нашёл access_token в вставленном тексте".to_string());
+        let Some(token) = crate::vk::extract_cookie(&raw_or_token) else {
+            self.vk_error = Some("Не нашёл remixsid в вставленном тексте".to_string());
             return;
         };
         self.vk_syncing = true;
@@ -1460,6 +1460,9 @@ impl eframe::App for AIzbikApp {
 
         #[cfg(target_os = "android")]
         {
+            if let Some(cookie) = crate::android::take_vk_cookie() {
+                self.start_vk_sync(cookie);
+            }
             let native_ppp = ctx.input(|i| i.viewport().native_pixels_per_point).unwrap_or(ctx.pixels_per_point());
             let snapped = native_ppp.round().clamp(1.0, 4.0);
             if (ctx.pixels_per_point() - snapped).abs() > 0.01 {
