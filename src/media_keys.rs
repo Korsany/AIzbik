@@ -20,13 +20,29 @@ pub struct MediaKeyService {
 }
 
 impl MediaKeyService {
-    pub fn new(tx: Sender<MediaKeyCmd>) -> Self {
-        let config = PlatformConfig {
-            dbus_name: "aizbik",
-            display_name: "AIzbik",
-            hwnd: None,
+    pub fn new(tx: Sender<MediaKeyCmd>, hwnd: Option<*mut std::ffi::c_void>) -> Self {
+        #[cfg(target_os = "windows")]
+        let mut controls = if hwnd.is_some() {
+            let config = PlatformConfig {
+                dbus_name: "aizbik",
+                display_name: "AIzbik",
+                hwnd,
+            };
+            MediaControls::new(config).ok()
+        } else {
+            None
         };
-        let mut controls = MediaControls::new(config).ok();
+
+        #[cfg(not(target_os = "windows"))]
+        let mut controls = {
+            let _ = hwnd;
+            let config = PlatformConfig {
+                dbus_name: "aizbik",
+                display_name: "AIzbik",
+                hwnd: None,
+            };
+            MediaControls::new(config).ok()
+        };
         if let Some(ctrl) = controls.as_mut() {
             let _ = ctrl.attach(move |event: MediaControlEvent| {
                 let cmd = match event {

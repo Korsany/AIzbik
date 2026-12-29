@@ -64,6 +64,7 @@ dependencies = [
  "egui",
  "image",
  "lofty",
+ "raw-window-handle",
  "rfd",
  "serde",
  "serde_json",

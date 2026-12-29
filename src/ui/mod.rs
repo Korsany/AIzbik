@@ -119,7 +119,7 @@ pub struct AIzbikApp {
 }
 
 impl AIzbikApp {
-    pub fn new(_cc: &eframe::CreationContext<'_>) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let cfg = library::load_config();
         let lib_cache = library::load_library_cache();
 
@@ -129,7 +129,20 @@ impl AIzbikApp {
             cfg.eq.clone(),
         );
         let (media_tx, media_rx) = unbounded();
-        let media_keys = MediaKeyService::new(media_tx);
+        #[cfg(target_os = "windows")]
+        let hwnd = {
+            use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+            cc.window_handle().ok().and_then(|h| match h.as_raw() {
+                RawWindowHandle::Win32(w) => Some(w.hwnd.get() as *mut std::ffi::c_void),
+                _ => None,
+            })
+        };
+        #[cfg(not(target_os = "windows"))]
+        let hwnd: Option<*mut std::ffi::c_void> = {
+            let _ = cc;
+            None
+        };
+        let media_keys = MediaKeyService::new(media_tx, hwnd);
         let (bg_tx, bg_rx) = unbounded();
 
         let initial_pal = palette_for(cfg.skin, None, cfg.yandex_theme, cfg.dynamic_bg);
