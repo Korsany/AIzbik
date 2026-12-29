@@ -56,6 +56,13 @@ pub struct PanelState<'a> {
     pub update_checking: bool,
     pub update_installing: bool,
     pub update_status: Option<&'a str>,
+    pub vk_token_input: &'a mut String,
+    pub vk_cache: &'a crate::vk::VkCache,
+    pub vk_syncing: bool,
+    pub vk_error: Option<&'a str>,
+    pub vk_resolving_key: Option<&'a str>,
+    pub vk_tab_active: &'a mut bool,
+    pub vk_playlist_idx: &'a mut Option<usize>,
 }
 
 #[derive(Default)]
@@ -90,6 +97,11 @@ pub struct PanelActions {
     pub remove_from_playlist: Option<(usize, usize)>,
     pub check_update: bool,
     pub install_update: bool,
+    pub vk_connect: Option<String>,
+    pub vk_sync: bool,
+    pub vk_logout: bool,
+    pub vk_play: Option<crate::vk::VkTrack>,
+    pub open_settings: bool,
 }
 
 pub fn render_subview(ui: &mut Ui, pal: &SkinPalette, st: &mut PanelState<'_>) -> PanelActions {
@@ -975,23 +987,46 @@ fn render_playlists(
     });
     ui.add_space(10.0);
 
-    // Pinned "Избранное" + custom playlists
+    // Pinned "Избранное" + "VK" + custom playlists
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
         let fav_label = format!("Избранное · {}", st.cfg.favorites.len());
-        if pill_button(ui, &fav_label, st.selected_playlist.is_none(), pal).clicked() {
+        if pill_button(
+            ui,
+            &fav_label,
+            !*st.vk_tab_active && st.selected_playlist.is_none(),
+            pal,
+        )
+        .clicked()
+        {
+            *st.vk_tab_active = false;
+            *st.selected_playlist = None;
+        }
+        let vk_label = if st.cfg.vk_token.is_some() {
+            format!("VK · {}", st.vk_cache.tracks.len())
+        } else {
+            "VK".to_string()
+        };
+        if pill_button(ui, &vk_label, *st.vk_tab_active, pal).clicked() {
+            *st.vk_tab_active = true;
             *st.selected_playlist = None;
         }
         for (idx, pl) in st.cfg.playlists.iter().enumerate() {
-            let active = *st.selected_playlist == Some(idx);
+            let active = !*st.vk_tab_active && *st.selected_playlist == Some(idx);
             let label = format!("{} · {}", pl.name, pl.tracks.len());
             if pill_button(ui, &label, active, pal).clicked() {
+                *st.vk_tab_active = false;
                 *st.selected_playlist = Some(idx);
             }
         }
     });
 
     ui.add_space(12.0);
+
+    if *st.vk_tab_active {
+        render_vk_playlists(ui, pal, st, act);
+        return;
+    }
 
     // Render Favorites when selected_playlist is None
     if st.selected_playlist.is_none() {
@@ -1609,6 +1644,167 @@ fn render_karaoke_lyrics(
         });
 }
 
+fn render_vk_playlists(
+    ui: &mut Ui,
+    pal: &SkinPalette,
+    st: &mut PanelState<'_>,
+    act: &mut PanelActions,
+) {
+    if st.cfg.vk_token.is_none() {
+        ui.vertical_centered(|ui| {
+            ui.add_space(40.0);
+            ui.label(
+                RichText::new("VK Музыка не подключена")
+                    .font(font_bold(16.0))
+                    .color(pal.text),
+            );
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new(
+                    "Подключи аккаунт в Настройках — списки треков возьмутся из VK,\nа само аудио подтянется с SoundCloud / Hitmo.",
+                )
+                .font(font_reg(12.5))
+                .color(pal.text_2),
+            );
+            ui.add_space(14.0);
+            if pill_button(ui, "Открыть Настройки", true, pal).clicked() {
+                act.open_settings = true;
+            }
+        });
+        return;
+    }
+
+    // Sub-header: account + Sync button + VK playlist selector
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+        let sync_lbl = if st.vk_syncing {
+            "Синхр..."
+        } else {
+            "Обновить из VK"
+        };
+        if pill_button(ui, sync_lbl, false, pal).clicked() && !st.vk_syncing {
+            act.vk_sync = true;
+        }
+        let my_lbl = format!("Моя музыка · {}", st.vk_cache.tracks.len());
+        if pill_button(ui, &my_lbl, st.vk_playlist_idx.is_none(), pal).clicked() {
+            *st.vk_playlist_idx = None;
+        }
+        for (i, pl) in st.vk_cache.playlists.iter().enumerate() {
+            let lbl = format!("{} · {}", truncate_str(&pl.title, 20), pl.count);
+            if pill_button(ui, &lbl, *st.vk_playlist_idx == Some(i), pal).clicked() {
+                *st.vk_playlist_idx = Some(i);
+            }
+        }
+    });
+
+    if let Some(err) = st.vk_error {
+        ui.add_space(6.0);
+        ui.label(RichText::new(err).font(font_reg(12.0)).color(pal.accent));
+    }
+
+    ui.add_space(10.0);
+
+    let tracks: &[crate::vk::VkTrack] = match *st.vk_playlist_idx {
+        None => &st.vk_cache.tracks,
+        Some(idx) => st
+            .vk_cache
+            .playlists
+            .get(idx)
+            .map(|p| p.tracks.as_slice())
+            .unwrap_or(&[]),
+    };
+
+    if tracks.is_empty() {
+        ui.vertical_centered(|ui| {
+            ui.add_space(36.0);
+            let msg = if st.vk_syncing {
+                "Загружаю список из VK..."
+            } else {
+                "Список пуст — нажми «Обновить из VK»"
+            };
+            ui.label(RichText::new(msg).font(font_reg(13.0)).color(pal.text_2));
+        });
+        return;
+    }
+
+    ScrollArea::vertical()
+        .id_salt("vk_tracks_scroll")
+        .auto_shrink([false, false])
+        .show_rows(ui, 50.0, tracks.len(), |ui, range| {
+            for idx in range {
+                let Some(vt) = tracks.get(idx) else {
+                    continue;
+                };
+                let key = vt.key();
+                let is_loading = st.vk_resolving_key == Some(key.as_str());
+                let (rect, resp) =
+                    ui.allocate_exact_size(vec2(ui.available_width(), 46.0), Sense::click());
+                let hov_t = ui
+                    .ctx()
+                    .animate_bool_responsive(resp.id.with("vkh"), resp.hovered());
+                if resp.hovered() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                ui.painter().rect_filled(
+                    rect,
+                    CornerRadius::same(11),
+                    if is_loading {
+                        mix(pal.bg, pal.accent, 0.16)
+                    } else {
+                        mix(pal.bg, pal.text, 0.055 * hov_t)
+                    },
+                );
+                let max_w = (rect.width() - 78.0).max(80.0);
+                crate::ui::widgets::paint_text_ellipsis(
+                    ui.painter(),
+                    pos2(rect.left() + 12.0, rect.top() + 16.0),
+                    Align2::LEFT_CENTER,
+                    &vt.title,
+                    font_med(13.0),
+                    if is_loading { pal.accent } else { pal.text },
+                    max_w,
+                );
+                crate::ui::widgets::paint_text_ellipsis(
+                    ui.painter(),
+                    pos2(rect.left() + 12.0, rect.top() + 32.0),
+                    Align2::LEFT_CENTER,
+                    &vt.artist,
+                    font_reg(11.5),
+                    pal.text_2,
+                    max_w,
+                );
+                let right_txt = if is_loading {
+                    "Ищу...".to_string()
+                } else {
+                    format_time(vt.duration_sec as f64)
+                };
+                ui.painter().text(
+                    pos2(rect.right() - 12.0, rect.center().y),
+                    Align2::RIGHT_CENTER,
+                    right_txt,
+                    font_mono(11.0),
+                    if is_loading { pal.accent } else { pal.text_2 },
+                );
+                if resp.clicked() && !is_loading {
+                    act.vk_play = Some(vt.clone());
+                }
+                ui.add_space(4.0);
+            }
+        });
+}
+
+fn open_external_url(ctx: &egui::Context, url: &str) {
+    #[cfg(target_os = "android")]
+    {
+        let _ = ctx;
+        crate::android::open_url(url);
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        ctx.open_url(egui::OpenUrl::new_tab(url));
+    }
+}
+
 fn render_settings(
     ui: &mut Ui,
     pal: &SkinPalette,
@@ -1641,6 +1837,103 @@ fn render_settings(
                     .font(font_reg(11.5))
                     .color(pal.text_2),
                 );
+            });
+
+            ui.add_space(12.0);
+
+            section_card(ui, pal, "VK Музыка (аккаунт)", |ui| {
+                if st.cfg.vk_token.is_some() {
+                    let name = st
+                        .cfg
+                        .vk_user_name
+                        .as_deref()
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("Подключено");
+                    ui.label(
+                        RichText::new(format!(
+                            "{name} · {} тр. · {} плейл.",
+                            st.vk_cache.tracks.len(),
+                            st.vk_cache.playlists.len()
+                        ))
+                        .font(font_med(13.0))
+                        .color(pal.text),
+                    );
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new(
+                            "Списки и плейлисты берутся из VK, аудио грузится через SC / Hitmo.",
+                        )
+                        .font(font_reg(11.5))
+                        .color(pal.text_2),
+                    );
+                    if let Some(err) = st.vk_error {
+                        ui.add_space(4.0);
+                        ui.label(RichText::new(err).font(font_reg(11.5)).color(pal.accent));
+                    }
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        let lbl = if st.vk_syncing {
+                            "Синхронизирую..."
+                        } else {
+                            "Синхронизировать"
+                        };
+                        if pill_button(ui, lbl, true, pal).clicked() && !st.vk_syncing {
+                            act.vk_sync = true;
+                        }
+                        if pill_button(ui, "Выйти", false, pal).clicked() {
+                            act.vk_logout = true;
+                        }
+                    });
+                } else {
+                    ui.label(
+                        RichText::new(
+                            "1. Открой вход VK в браузере и нажми «Разрешить».\n2. Скопируй адресную строку (или access_token) и вставь ниже.",
+                        )
+                        .font(font_reg(12.0))
+                        .color(pal.text_2),
+                    );
+                    ui.add_space(8.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                        if pill_button(ui, "Открыть вход VK", true, pal).clicked() {
+                            open_external_url(ui.ctx(), crate::vk::OAUTH_URL);
+                        }
+                        if pill_button(ui, "Скопировать ссылку", false, pal).clicked() {
+                            ui.ctx().copy_text(crate::vk::OAUTH_URL.to_string());
+                        }
+                    });
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        let w = (ui.available_width() - 108.0).max(120.0);
+                        let (_, submit) = styled_text_input(
+                            ui,
+                            st.vk_token_input,
+                            "Вставь ссылку или токен...",
+                            false,
+                            w,
+                            36.0,
+                            false,
+                            pal,
+                        );
+                        let btn_lbl = if st.vk_syncing { "Вхожу..." } else { "Войти" };
+                        if (pill_button(ui, btn_lbl, false, pal).clicked() || submit)
+                            && !st.vk_syncing
+                            && !st.vk_token_input.trim().is_empty()
+                        {
+                            act.vk_connect = Some(st.vk_token_input.trim().to_string());
+                        }
+                    });
+                    if let Some(err) = st.vk_error {
+                        ui.add_space(6.0);
+                        ui.label(RichText::new(err).font(font_reg(11.5)).color(pal.accent));
+                    }
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new("Токен хранится только локально на твоём устройстве.")
+                            .font(font_reg(11.0))
+                            .color(pal.text_2),
+                    );
+                }
             });
 
             ui.add_space(12.0);

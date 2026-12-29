@@ -10,6 +10,7 @@ pub mod soundcloud;
 pub mod theme;
 pub mod ui;
 pub mod updater;
+pub mod vk;
 
 use egui::{FontData, FontDefinitions, FontFamily, IconData};
 use std::sync::Arc;

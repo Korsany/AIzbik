@@ -193,4 +193,15 @@ public class MainActivity extends NativeActivity {
             }
         });
     }
+
+    public void openUrl(final String url) {
+        runOnUiThread(() -> {
+            try {
+                Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(intent);
+            } catch (Exception ignored) {
+            }
+        });
+    }
 }

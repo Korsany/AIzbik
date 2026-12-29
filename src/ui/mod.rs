@@ -57,6 +57,14 @@ enum BgResult {
         result: Result<Option<crate::updater::UpdateInfo>, String>,
     },
     UpdateInstalled(Result<(), String>),
+    VkSynced {
+        token: String,
+        result: Result<crate::vk::VkCache, String>,
+    },
+    VkTrackReady {
+        key: String,
+        result: Result<Track, String>,
+    },
 }
 
 pub struct AIzbikApp {
@@ -111,6 +119,14 @@ pub struct AIzbikApp {
     update_installing: bool,
     update_status: Option<String>,
     update_dismissed: bool,
+
+    vk_token_input: String,
+    vk_cache: crate::vk::VkCache,
+    vk_syncing: bool,
+    vk_error: Option<String>,
+    vk_resolving_key: Option<String>,
+    vk_tab_active: bool,
+    vk_playlist_idx: Option<usize>,
 
     toast: Option<(String, Instant)>,
     last_save: Instant,
@@ -200,6 +216,13 @@ impl AIzbikApp {
             update_installing: false,
             update_status: None,
             update_dismissed: false,
+            vk_token_input: String::new(),
+            vk_cache: crate::vk::load_cache(),
+            vk_syncing: false,
+            vk_error: None,
+            vk_resolving_key: None,
+            vk_tab_active: false,
+            vk_playlist_idx: None,
             toast,
             last_save: Instant::now(),
             config_dirty: false,
@@ -221,6 +244,49 @@ impl AIzbikApp {
         app.start_update_check(true);
 
         app
+    }
+
+    fn start_vk_sync(&mut self, raw_or_token: String) {
+        if self.vk_syncing {
+            return;
+        }
+        let Some(token) = crate::vk::extract_token(&raw_or_token) else {
+            self.vk_error = Some("Не нашёл access_token в вставленном тексте".to_string());
+            return;
+        };
+        self.vk_syncing = true;
+        self.vk_error = None;
+        let tx = self.bg_tx.clone();
+        thread::spawn(move || {
+            let result = crate::vk::sync_account(&token);
+            let _ = tx.send(BgResult::VkSynced { token, result });
+        });
+    }
+
+    fn start_vk_play(&mut self, vt: crate::vk::VkTrack) {
+        // Fast path: check if this track is already downloaded/in local library
+        let vt_title = vt.title.trim().to_lowercase();
+        let vt_artist = vt.artist.trim().to_lowercase();
+        if let Some(existing) = self.library.iter().find(|t| {
+            t.path.exists()
+                && t.display_title().trim().to_lowercase() == vt_title
+                && (vt_artist.is_empty()
+                    || t.display_artist().trim().to_lowercase() == vt_artist)
+        }) {
+            let p = existing.path.clone();
+            self.load_track(p, true);
+            self.view = AppView::Player;
+            return;
+        }
+
+        let key = vt.key();
+        self.vk_resolving_key = Some(key.clone());
+        let source = self.cfg.online_source;
+        let tx = self.bg_tx.clone();
+        thread::spawn(move || {
+            let result = crate::vk::resolve_and_download(&vt, source);
+            let _ = tx.send(BgResult::VkTrackReady { key, result });
+        });
     }
 
     fn start_update_check(&mut self, silent: bool) {
@@ -887,6 +953,53 @@ impl AIzbikApp {
                         }
                     }
                 }
+                BgResult::VkSynced { token, result } => {
+                    self.vk_syncing = false;
+                    match result {
+                        Ok(cache) => {
+                            let msg = format!(
+                                "VK: {} · {} тр. · {} плейл.",
+                                cache.user_name,
+                                cache.tracks.len(),
+                                cache.playlists.len()
+                            );
+                            self.cfg.vk_token = Some(token);
+                            self.cfg.vk_user_name = Some(cache.user_name.clone());
+                            self.vk_token_input.clear();
+                            self.vk_cache = cache;
+                            self.vk_error = None;
+                            self.config_dirty = true;
+                            self.show_toast(msg);
+                        }
+                        Err(err) => {
+                            self.vk_error = Some(err.clone());
+                            self.show_toast(err);
+                        }
+                    }
+                }
+                BgResult::VkTrackReady { key, result } => {
+                    if self.vk_resolving_key.as_deref() == Some(key.as_str()) {
+                        self.vk_resolving_key = None;
+                    }
+                    match result {
+                        Ok(track) => {
+                            let path = track.path.clone();
+                            if let Some(existing) = self.library.iter_mut().find(|t| t.path == path) {
+                                *existing = track;
+                            } else {
+                                self.library.push(track);
+                            }
+                            self.filter_dirty = true;
+                            let lib_clone = self.library.clone();
+                            thread::spawn(move || library::save_library_cache(&lib_clone));
+                            self.load_track(path, true);
+                            self.view = AppView::Player;
+                        }
+                        Err(err) => {
+                            self.show_toast(err);
+                        }
+                    }
+                }
             }
         }
 
@@ -1219,6 +1332,30 @@ impl AIzbikApp {
         if a.install_update {
             self.start_update_install();
         }
+        if let Some(raw) = a.vk_connect {
+            self.start_vk_sync(raw);
+        }
+        if a.vk_sync {
+            if let Some(tok) = self.cfg.vk_token.clone() {
+                self.start_vk_sync(tok);
+            }
+        }
+        if a.vk_logout {
+            self.cfg.vk_token = None;
+            self.cfg.vk_user_name = None;
+            self.vk_cache = crate::vk::VkCache::default();
+            self.vk_error = None;
+            self.vk_playlist_idx = None;
+            crate::vk::clear_cache();
+            self.config_dirty = true;
+            self.show_toast("Вышли из VK");
+        }
+        if let Some(vt) = a.vk_play {
+            self.start_vk_play(vt);
+        }
+        if a.open_settings {
+            self.view = AppView::Settings;
+        }
     }
 }
 
@@ -1259,7 +1396,9 @@ impl eframe::App for AIzbikApp {
         let bg_active = playing
             || self.sc_searching
             || self.sc_loading_id.is_some()
-            || self.lyrics_loading;
+            || self.lyrics_loading
+            || self.vk_syncing
+            || self.vk_resolving_key.is_some();
         let active_anim = pal_differs || bg_active || self.sc_debounce.is_some();
 
         if is_visible && active_anim {
@@ -1333,6 +1472,7 @@ impl eframe::App for AIzbikApp {
             let cur_text = match self.view {
                 AppView::Search => self.search_query.as_str(),
                 AppView::Playlists => self.new_playlist_name.as_str(),
+                AppView::Settings => self.vk_token_input.as_str(),
                 _ => "",
             };
             crate::android::set_soft_keyboard(wants_kb, cur_text);
@@ -1355,6 +1495,9 @@ impl eframe::App for AIzbikApp {
                     }
                     AppView::Playlists => {
                         self.new_playlist_name = txt;
+                    }
+                    AppView::Settings => {
+                        self.vk_token_input = txt;
                     }
                     _ => {}
                 }
@@ -1380,6 +1523,12 @@ impl eframe::App for AIzbikApp {
                             self.selected_playlist = Some(self.cfg.playlists.len() - 1);
                             self.new_playlist_name.clear();
                             self.config_dirty = true;
+                        }
+                    }
+                    AppView::Settings => {
+                        let raw = self.vk_token_input.trim().to_string();
+                        if !raw.is_empty() {
+                            self.start_vk_sync(raw);
                         }
                     }
                     _ => {}
@@ -1515,6 +1664,13 @@ impl eframe::App for AIzbikApp {
                         update_checking: self.update_checking,
                         update_installing: self.update_installing,
                         update_status: self.update_status.as_deref(),
+                        vk_token_input: &mut self.vk_token_input,
+                        vk_cache: &self.vk_cache,
+                        vk_syncing: self.vk_syncing,
+                        vk_error: self.vk_error.as_deref(),
+                        vk_resolving_key: self.vk_resolving_key.as_deref(),
+                        vk_tab_active: &mut self.vk_tab_active,
+                        vk_playlist_idx: &mut self.vk_playlist_idx,
                     };
                     panel_act = Some(render_subview(ui, &pal, &mut state));
                     if self.search_query != prev_search {

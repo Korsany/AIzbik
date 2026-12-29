@@ -337,6 +337,8 @@ pub struct AppConfig {
     pub reactive_bg: bool,
     pub waveform_enabled: bool,
     pub show_tech_badge: bool,
+    pub vk_token: Option<String>,
+    pub vk_user_name: Option<String>,
 }
 
 impl Default for AppConfig {
@@ -360,6 +362,8 @@ impl Default for AppConfig {
             reactive_bg: true,
             waveform_enabled: false,
             show_tech_badge: true,
+            vk_token: None,
+            vk_user_name: None,
         }
     }
 }

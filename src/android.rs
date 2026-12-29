@@ -146,6 +146,24 @@ pub fn install_apk(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
+pub fn open_url(url: &str) {
+    let Some(bridge) = BRIDGE.get() else {
+        return;
+    };
+    let Ok(mut env) = bridge.vm.attach_current_thread() else {
+        return;
+    };
+    let Ok(j_url) = env.new_string(url) else {
+        return;
+    };
+    let _ = env.call_method(
+        bridge.activity.as_obj(),
+        "openUrl",
+        "(Ljava/lang/String;)V",
+        &[JValue::Object(&j_url)],
+    );
+}
+
 /// Called from Java MainActivity when system bar insets change (values in dp).
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_ru_korsany_aizbik_MainActivity_nativeSetInsets(
