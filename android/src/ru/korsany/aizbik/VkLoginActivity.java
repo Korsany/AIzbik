@@ -3,6 +3,8 @@ package ru.korsany.aizbik;
 import android.app.Activity;
 import android.graphics.Color;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.view.Gravity;
 import android.view.ViewGroup;
 import android.webkit.CookieManager;
@@ -17,6 +19,18 @@ import android.widget.TextView;
 public class VkLoginActivity extends Activity {
     private WebView webView;
     private boolean done = false;
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private final Runnable pollCookie = new Runnable() {
+        @Override
+        public void run() {
+            if (!done) {
+                checkCookie();
+                if (!done) {
+                    handler.postDelayed(this, 700);
+                }
+            }
+        }
+    };
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -46,7 +60,10 @@ public class VkLoginActivity extends Activity {
         closeBtn.setText("Закрыть");
         closeBtn.setTextColor(Color.WHITE);
         closeBtn.setBackgroundColor(Color.parseColor("#333333"));
-        closeBtn.setOnClickListener(v -> finish());
+        closeBtn.setOnClickListener(v -> {
+            checkCookie();
+            if (!done) finish();
+        });
         bar.addView(closeBtn);
 
         root.addView(bar, new LinearLayout.LayoutParams(
@@ -84,7 +101,8 @@ public class VkLoginActivity extends Activity {
         ));
 
         setContentView(root);
-        webView.loadUrl("https://m.vk.ru/audio");
+        webView.loadUrl("https://m.vk.ru/login");
+        handler.postDelayed(pollCookie, 1200);
     }
 
     private void checkCookie() {
@@ -97,6 +115,7 @@ public class VkLoginActivity extends Activity {
             String cookies = cm.getCookie(origin);
             if (cookies != null && hasValidRemixSid(cookies)) {
                 done = true;
+                handler.removeCallbacksAndMessages(null);
                 cm.flush();
                 MainActivity.nativeOnVkCookie(cookies);
                 finish();
@@ -121,6 +140,7 @@ public class VkLoginActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        handler.removeCallbacksAndMessages(null);
         if (webView != null) {
             webView.destroy();
             webView = null;
