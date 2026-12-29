@@ -77,6 +77,10 @@ fn pick_asset(assets: &[GhAsset]) -> Option<&GhAsset> {
         assets
             .iter()
             .find(|a| a.name == "aizbik-linux-x86_64")
+    } else if cfg!(target_os = "android") {
+        assets
+            .iter()
+            .find(|a| a.name == "aizbik-android-arm64.apk" || a.name.ends_with(".apk"))
     } else {
         None
     }
@@ -212,7 +216,18 @@ pub fn download_and_install(info: &UpdateInfo) -> Result<(), String> {
         Ok(())
     }
 
-    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    #[cfg(target_os = "android")]
+    {
+        let _ = exe;
+        let apk_path = crate::library::data_dir().join("update.apk");
+        fs::copy(&tmp_path, &apk_path)
+            .map_err(|e| format!("Не удалось сохранить APK: {e}"))?;
+        let _ = fs::remove_file(&tmp_path);
+        crate::android::install_apk(&apk_path)?;
+        Ok(())
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "android")))]
     {
         let _ = fs::remove_file(&tmp_path);
         Err(format!("Автообновление не поддерживается на этой ОС: {}", info.html_url))

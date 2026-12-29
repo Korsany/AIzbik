@@ -1,6 +1,8 @@
 use crate::model::Track;
 use crossbeam_channel::Sender;
+#[cfg(not(target_os = "android"))]
 use souvlaki::{MediaControlEvent, MediaControls, MediaMetadata, MediaPlayback, PlatformConfig};
+#[cfg(not(target_os = "android"))]
 use std::time::Duration;
 
 #[derive(Debug, Clone)]
@@ -15,10 +17,12 @@ pub enum MediaKeyCmd {
     SeekBy(f64),
 }
 
+#[cfg(not(target_os = "android"))]
 pub struct MediaKeyService {
     controls: Option<MediaControls>,
 }
 
+#[cfg(not(target_os = "android"))]
 impl MediaKeyService {
     pub fn new(tx: Sender<MediaKeyCmd>, hwnd: Option<*mut std::ffi::c_void>) -> Self {
         #[cfg(target_os = "windows")]
@@ -107,6 +111,55 @@ impl MediaKeyService {
                 }
             };
             let _ = ctrl.set_playback(state);
+        }
+    }
+}
+
+#[cfg(target_os = "android")]
+pub struct MediaKeyService {
+    last_title: String,
+    last_artist: String,
+    last_cover: Option<std::path::PathBuf>,
+    last_playing: bool,
+}
+
+#[cfg(target_os = "android")]
+impl MediaKeyService {
+    pub fn new(tx: Sender<MediaKeyCmd>, _hwnd: Option<*mut std::ffi::c_void>) -> Self {
+        crate::android::register_media_tx(tx);
+        Self {
+            last_title: String::new(),
+            last_artist: String::new(),
+            last_cover: None,
+            last_playing: false,
+        }
+    }
+
+    pub fn set_metadata(&mut self, track: &Track) {
+        self.last_title = track.display_title().to_string();
+        self.last_artist = track.display_artist().to_string();
+        let sidecar = track.path.with_extension("jpg");
+        self.last_cover = if sidecar.exists() { Some(sidecar) } else { None };
+        crate::android::update_media_notification(
+            &self.last_title,
+            &self.last_artist,
+            self.last_cover.as_deref(),
+            self.last_playing,
+        );
+    }
+
+    pub fn set_playback(&mut self, playing: bool, has_track: bool, _pos_sec: f64) {
+        if !has_track {
+            return;
+        }
+        if playing != self.last_playing {
+            self.last_playing = playing;
+            crate::android::update_media_notification(
+                &self.last_title,
+                &self.last_artist,
+                self.last_cover.as_deref(),
+                playing,
+            );
         }
     }
 }

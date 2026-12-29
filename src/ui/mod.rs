@@ -343,27 +343,47 @@ impl AIzbikApp {
     }
 
     fn add_folder_dialog(&mut self) {
-        let tx = self.bg_tx.clone();
-        thread::spawn(move || {
-            if let Some(folder) = rfd::FileDialog::new().pick_folder() {
-                let _ = tx.send(BgResult::FolderPicked(folder));
+        #[cfg(not(target_os = "android"))]
+        {
+            let tx = self.bg_tx.clone();
+            thread::spawn(move || {
+                if let Some(folder) = rfd::FileDialog::new().pick_folder() {
+                    let _ = tx.send(BgResult::FolderPicked(folder));
+                }
+            });
+        }
+        #[cfg(target_os = "android")]
+        {
+            let sys_music = PathBuf::from("/storage/emulated/0/Music");
+            if !self.cfg.folders.contains(&sys_music) && sys_music.exists() {
+                self.cfg.folders.push(sys_music);
+                self.config_dirty = true;
             }
-        });
+            self.trigger_rescan();
+            self.show_toast("Сканирую /Music...");
+        }
     }
 
     fn add_files_dialog(&mut self) {
-        let tx = self.bg_tx.clone();
-        thread::spawn(move || {
-            if let Some(files) = rfd::FileDialog::new()
-                .add_filter(
-                    "Аудио",
-                    &["mp3", "flac", "ogg", "opus", "wav", "m4a", "aac", "alac"],
-                )
-                .pick_files()
-            {
-                let _ = tx.send(BgResult::FilesPicked(files));
-            }
-        });
+        #[cfg(not(target_os = "android"))]
+        {
+            let tx = self.bg_tx.clone();
+            thread::spawn(move || {
+                if let Some(files) = rfd::FileDialog::new()
+                    .add_filter(
+                        "Аудио",
+                        &["mp3", "flac", "ogg", "opus", "wav", "m4a", "aac", "alac"],
+                    )
+                    .pick_files()
+                {
+                    let _ = tx.send(BgResult::FilesPicked(files));
+                }
+            });
+        }
+        #[cfg(target_os = "android")]
+        {
+            self.trigger_rescan();
+        }
     }
 
     fn start_sc_search(&mut self, query: String) {
@@ -1295,10 +1315,26 @@ impl eframe::App for AIzbikApp {
         let mut player_act = None;
         let mut panel_act = None;
 
+        #[cfg(target_os = "android")]
+        crate::android::set_soft_keyboard(ctx.wants_keyboard_input());
+
+        #[cfg(target_os = "android")]
+        let panel_margin = {
+            let (top_dp, bot_dp) = crate::android::safe_insets();
+            egui::Margin {
+                left: 0,
+                right: 0,
+                top: top_dp.round().clamp(0.0, 96.0) as i8,
+                bottom: bot_dp.round().clamp(0.0, 96.0) as i8,
+            }
+        };
+        #[cfg(not(target_os = "android"))]
+        let panel_margin = egui::Margin::ZERO;
+
         egui::CentralPanel::default()
-            .frame(egui::Frame::NONE.fill(pal.bg))
+            .frame(egui::Frame::NONE.fill(pal.bg).inner_margin(panel_margin))
             .show(ctx, |ui| {
-                let outer_rect = ui.max_rect();
+                let outer_rect = ui.ctx().screen_rect();
 
                 // Calm vertical gradient backdrop matching the active skin
                 let mut bg_mesh = egui::Mesh::default();

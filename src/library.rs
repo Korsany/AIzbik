@@ -24,20 +24,38 @@ const COVER_NAMES: &[&str] = &[
 ];
 
 pub fn data_dir() -> PathBuf {
+    #[cfg(target_os = "android")]
+    if let Some(dir) = crate::android::data_dir() {
+        let _ = fs::create_dir_all(&dir);
+        return dir;
+    }
     let base = dirs::config_dir().unwrap_or_else(|| PathBuf::from("."));
     let dir = base.join("aizbik");
     let _ = fs::create_dir_all(&dir);
     dir
 }
 
-/// User-accessible tracks folder (`~/Music/AIzbik` on Linux, `C:\Users\<User>\Music\AIzbik` on Windows).
+/// User-accessible tracks folder (`~/Music/AIzbik` on Linux, `C:\Users\<User>\Music\AIzbik` on Windows, `/storage/emulated/0/Music/AIzbik` on Android).
 pub fn music_dir() -> PathBuf {
-    let base = dirs::audio_dir()
-        .or_else(dirs::home_dir)
-        .unwrap_or_else(data_dir);
-    let dir = base.join("AIzbik");
-    let _ = fs::create_dir_all(&dir);
-    dir
+    #[cfg(target_os = "android")]
+    {
+        let pub_dir = PathBuf::from("/storage/emulated/0/Music/AIzbik");
+        if fs::create_dir_all(&pub_dir).is_ok() {
+            return pub_dir;
+        }
+        let fallback = data_dir().join("Music");
+        let _ = fs::create_dir_all(&fallback);
+        return fallback;
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let base = dirs::audio_dir()
+            .or_else(dirs::home_dir)
+            .unwrap_or_else(data_dir);
+        let dir = base.join("AIzbik");
+        let _ = fs::create_dir_all(&dir);
+        dir
+    }
 }
 
 pub fn config_path() -> PathBuf {
@@ -50,10 +68,18 @@ pub fn library_cache_path() -> PathBuf {
 
 pub fn load_config() -> AppConfig {
     let path = config_path();
-    fs::read_to_string(path)
+    let mut cfg: AppConfig = fs::read_to_string(path)
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    #[cfg(target_os = "android")]
+    if cfg.folders.is_empty() {
+        let sys_music = PathBuf::from("/storage/emulated/0/Music");
+        if sys_music.exists() {
+            cfg.folders.push(sys_music);
+        }
+    }
+    cfg
 }
 
 pub fn save_config(cfg: &AppConfig) {

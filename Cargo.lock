@@ -57,12 +57,14 @@ dependencies = [
 name = "aizbik"
 version = "1.1.0"
 dependencies = [
+ "android-activity",
  "cpal",
  "crossbeam-channel",
  "dirs",
  "eframe",
  "egui",
  "image",
+ "jni 0.21.1",
  "lofty",
  "raw-window-handle",
  "rfd",
