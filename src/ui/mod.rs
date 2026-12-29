@@ -1317,6 +1317,14 @@ impl eframe::App for AIzbikApp {
 
         #[cfg(target_os = "android")]
         {
+            let native_ppp = ctx.input(|i| i.viewport().native_pixels_per_point).unwrap_or(ctx.pixels_per_point());
+            let snapped = native_ppp.round().clamp(1.0, 4.0);
+            if (ctx.pixels_per_point() - snapped).abs() > 0.01 {
+                ctx.set_pixels_per_point(snapped);
+            }
+            ctx.tessellation_options_mut(|o| {
+                o.round_text_to_pixels = true;
+            });
             let wants_kb = ctx.wants_keyboard_input();
             let cur_text = match self.view {
                 AppView::Search => self.search_query.as_str(),

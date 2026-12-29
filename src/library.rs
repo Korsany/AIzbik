@@ -39,13 +39,9 @@ pub fn data_dir() -> PathBuf {
 pub fn music_dir() -> PathBuf {
     #[cfg(target_os = "android")]
     {
-        let pub_dir = PathBuf::from("/storage/emulated/0/Music/AIzbik");
-        if fs::create_dir_all(&pub_dir).is_ok() {
-            return pub_dir;
-        }
-        let fallback = data_dir().join("Music");
-        let _ = fs::create_dir_all(&fallback);
-        return fallback;
+        let dir = data_dir().join("Music");
+        let _ = fs::create_dir_all(&dir);
+        return dir;
     }
     #[cfg(not(target_os = "android"))]
     {
