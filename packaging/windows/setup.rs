@@ -6,7 +6,7 @@ use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::process::Command;
 
-const APP_VERSION: &str = "1.1.0";
+const APP_VERSION: &str = "1.2.0";
 const APP_EXE_GZ: &[u8] = include_bytes!("../../target/x86_64-pc-windows-gnu/release/aizbik.exe.gz");
 const APP_ICO: &[u8] = include_bytes!("../../assets/icon.ico");
 const CREATE_NO_WINDOW: u32 = 0x08000000;

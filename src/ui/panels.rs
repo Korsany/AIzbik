@@ -18,7 +18,9 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SearchSource {
     #[default]
+    Auto,
     SoundCloud,
+    Hitmo,
     Local,
 }
 
@@ -356,53 +358,62 @@ fn render_search(
     st: &mut PanelState<'_>,
     act: &mut PanelActions,
 ) {
-    // Source switch: SoundCloud (online, no API key) | Локальные
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 6.0;
-        if pill_button(ui, "SoundCloud", *st.search_source == SearchSource::SoundCloud, pal).clicked() {
-            *st.search_source = SearchSource::SoundCloud;
-        }
-        if pill_button(ui, "Локальные", *st.search_source == SearchSource::Local, pal).clicked() {
-            *st.search_source = SearchSource::Local;
+    // Source switch: Авто | SoundCloud | Hitmo | Локальные
+    let prev_source = *st.search_source;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+        for (src, label) in [
+            (SearchSource::Auto, "Авто"),
+            (SearchSource::SoundCloud, "SoundCloud"),
+            (SearchSource::Hitmo, "Hitmo"),
+            (SearchSource::Local, "Локальные"),
+        ] {
+            if pill_button(ui, label, *st.search_source == src, pal).clicked() {
+                *st.search_source = src;
+            }
         }
         if *st.search_source == SearchSource::Local {
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                if icon_button(
-                    ui,
-                    IconKind::Refresh,
-                    30.0,
-                    15.0,
-                    if st.scanning { pal.accent } else { pal.icon_dim },
-                    pal.pill_on,
-                    "Пересканировать",
-                )
-                .clicked()
-                {
-                    act.rescan = true;
-                }
-                if pill_button(ui, "+ Файлы", false, pal).clicked() {
-                    act.add_files = true;
-                }
-                if pill_button(ui, "+ Папка", false, pal).clicked() {
-                    act.add_folder = true;
-                }
-            });
+            ui.add_space(4.0);
+            if icon_button(
+                ui,
+                IconKind::Refresh,
+                30.0,
+                15.0,
+                if st.scanning { pal.accent } else { pal.icon_dim },
+                pal.pill_on,
+                "Пересканировать",
+            )
+            .clicked()
+            {
+                act.rescan = true;
+            }
+            if pill_button(ui, "+ Папка", false, pal).clicked() {
+                act.add_folder = true;
+            }
+            if pill_button(ui, "+ Файлы", false, pal).clicked() {
+                act.add_files = true;
+            }
         }
     });
 
+    let switched_online = *st.search_source != prev_source && *st.search_source != SearchSource::Local;
     ui.add_space(10.0);
 
-    // Clean SoundCloud-style search bar
+    // Search bar with honest provider hint
     let avail_w = ui.available_width();
-    let is_sc = *st.search_source == SearchSource::SoundCloud;
-    let hint = if is_sc {
-        "Поиск треков в SoundCloud (Enter)..."
-    } else {
-        "Поиск по локальной медиатеке..."
+    let is_online = *st.search_source != SearchSource::Local;
+    let hint = match *st.search_source {
+        SearchSource::Auto => match st.cfg.online_source {
+            crate::model::OnlineSource::Hitmo => "Поиск в локалке и Hitmo...",
+            crate::model::OnlineSource::SoundCloud => "Поиск в локалке и SoundCloud...",
+            crate::model::OnlineSource::Auto => "Поиск везде (локалка, SC, Hitmo)...",
+        },
+        SearchSource::SoundCloud => "Поиск треков в SoundCloud...",
+        SearchSource::Hitmo => "Поиск треков в Hitmo...",
+        SearchSource::Local => "Поиск по локальной медиатеке...",
     };
-    let mut trigger_sc = false;
-    if is_sc {
+    let mut trigger_online = switched_online;
+    if is_online {
         ui.horizontal(|ui| {
             let input_w = (avail_w - 86.0).max(140.0);
             let (_, submitted) = styled_text_input(
@@ -416,7 +427,7 @@ fn render_search(
                 pal,
             );
             if submitted || pill_button(ui, "Найти", true, pal).clicked() {
-                trigger_sc = true;
+                trigger_online = true;
             }
         });
     } else {
@@ -431,13 +442,13 @@ fn render_search(
             pal,
         );
     }
-    if trigger_sc && !st.search_query.trim().is_empty() {
+    if trigger_online && !st.search_query.trim().is_empty() {
         act.sc_search = Some(st.search_query.trim().to_string());
     }
 
     ui.add_space(10.0);
 
-    if is_sc {
+    if is_online {
         render_soundcloud_results(ui, pal, st, act);
         return;
     }
@@ -628,11 +639,26 @@ fn render_soundcloud_results(
     st: &PanelState<'_>,
     act: &mut PanelActions,
 ) {
-    if st.sc_searching {
+    let provider_name = match *st.search_source {
+        SearchSource::Hitmo => "Hitmo",
+        SearchSource::SoundCloud => "SoundCloud",
+        SearchSource::Auto => match st.cfg.online_source {
+            crate::model::OnlineSource::Hitmo => "Hitmo",
+            crate::model::OnlineSource::SoundCloud => "SoundCloud",
+            crate::model::OnlineSource::Auto => "SoundCloud / Hitmo",
+        },
+        SearchSource::Local => "Медиатека",
+    };
+
+    let show_local_matches = *st.search_source == SearchSource::Auto
+        && !st.search_query.trim().is_empty()
+        && !st.filtered_indices.is_empty();
+
+    if st.sc_searching && !show_local_matches {
         ui.vertical_centered(|ui| {
             ui.add_space(64.0);
             ui.label(
-                RichText::new("Ищу в SoundCloud...")
+                RichText::new(format!("Ищу в {provider_name}..."))
                     .font(font_med(14.5))
                     .color(pal.text_2),
             );
@@ -640,7 +666,9 @@ fn render_soundcloud_results(
         return;
     }
 
-    if let Some(err) = st.sc_error {
+    if let Some(err) = st.sc_error
+        && !show_local_matches
+    {
         ui.vertical_centered(|ui| {
             ui.add_space(56.0);
             ui.label(RichText::new(err).font(font_reg(13.0)).color(pal.text_2));
@@ -648,17 +676,17 @@ fn render_soundcloud_results(
         return;
     }
 
-    if st.sc_results.is_empty() {
+    if st.sc_results.is_empty() && !show_local_matches {
         ui.vertical_centered(|ui| {
             ui.add_space(60.0);
             ui.label(
-                RichText::new("Поиск по SoundCloud")
+                RichText::new(format!("Поиск по {provider_name}"))
                     .font(font_bold(16.0))
                     .color(pal.text),
             );
             ui.add_space(6.0);
             ui.label(
-                RichText::new("Введи название трека или исполнителя и нажми Enter.\nРаботает без API-ключа.")
+                RichText::new("Введи название трека или исполнителя.\nРаботает без API-ключа.")
                     .font(font_reg(12.5))
                     .color(pal.text_2),
             );
@@ -670,6 +698,85 @@ fn render_soundcloud_results(
         .id_salt("sc_results_scroll")
         .auto_shrink([false, false])
         .show(ui, |ui| {
+            if show_local_matches {
+                ui.label(
+                    RichText::new("Локальные")
+                        .font(font_med(11.5))
+                        .color(pal.text_2),
+                );
+                ui.add_space(4.0);
+                for &lib_idx in st.filtered_indices.iter().take(5) {
+                    let Some(track) = st.library.get(lib_idx) else {
+                        continue;
+                    };
+                    let is_cur = st.current_path == Some(track.path.as_path());
+                    let (rect, resp) =
+                        ui.allocate_exact_size(vec2(ui.available_width(), 48.0), Sense::click());
+                    let hov_t = ui
+                        .ctx()
+                        .animate_bool_responsive(resp.id.with("alh"), resp.hovered());
+                    if resp.hovered() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    let bg = if is_cur {
+                        mix(pal.bg, pal.accent, 0.14)
+                    } else {
+                        mix(pal.bg, pal.text, 0.055 * hov_t)
+                    };
+                    ui.painter().rect_filled(rect, CornerRadius::same(11), bg);
+                    let max_w = (rect.width() - 72.0).max(80.0);
+                    crate::ui::widgets::paint_text_ellipsis(
+                        ui.painter(),
+                        pos2(rect.left() + 12.0, rect.top() + 16.0),
+                        Align2::LEFT_CENTER,
+                        track.display_title(),
+                        font_med(13.0),
+                        if is_cur { pal.accent } else { pal.text },
+                        max_w,
+                    );
+                    crate::ui::widgets::paint_text_ellipsis(
+                        ui.painter(),
+                        pos2(rect.left() + 12.0, rect.top() + 33.0),
+                        Align2::LEFT_CENTER,
+                        track.display_artist(),
+                        font_reg(11.5),
+                        pal.text_2,
+                        max_w,
+                    );
+                    ui.painter().text(
+                        pos2(rect.right() - 12.0, rect.center().y),
+                        Align2::RIGHT_CENTER,
+                        format_time(track.duration_sec as f64),
+                        font_mono(11.0),
+                        pal.text_2,
+                    );
+                    if resp.clicked() {
+                        act.play_track = Some(track.path.clone());
+                    }
+                    ui.add_space(4.0);
+                }
+                ui.add_space(8.0);
+                if st.sc_searching {
+                    ui.label(
+                        RichText::new(format!("Ищу в {provider_name}..."))
+                            .font(font_reg(12.0))
+                            .color(pal.text_2),
+                    );
+                } else if !st.sc_results.is_empty() {
+                    let online_hdr = if st.sc_results.first().map(|t| t.is_hitmo).unwrap_or(false) {
+                        "Hitmo"
+                    } else {
+                        "SoundCloud"
+                    };
+                    ui.label(
+                        RichText::new(online_hdr)
+                            .font(font_med(11.5))
+                            .color(pal.text_2),
+                    );
+                    ui.add_space(4.0);
+                }
+            }
+
             for sc in st.sc_results {
                 let is_loading = st.sc_loading_id == Some(sc.id);
                 let (rect, resp) =

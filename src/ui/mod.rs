@@ -179,7 +179,7 @@ impl AIzbikApp {
             bg_phase: 0.0,
             smooth_level: 0.0,
             view: AppView::Player,
-            search_source: SearchSource::SoundCloud,
+            search_source: SearchSource::Auto,
             search_query: String::new(),
             focus_search: false,
             sc_results: Vec::new(),
@@ -399,7 +399,11 @@ impl AIzbikApp {
         self.sc_last_query = q.clone();
         self.sc_searching = true;
         self.sc_error = None;
-        let mode = self.cfg.online_source;
+        let mode = match self.search_source {
+            SearchSource::Hitmo => OnlineSource::Hitmo,
+            SearchSource::SoundCloud => OnlineSource::SoundCloud,
+            SearchSource::Auto | SearchSource::Local => self.cfg.online_source,
+        };
         let tx = self.bg_tx.clone();
         thread::spawn(move || {
             let result = match mode {
@@ -1339,7 +1343,7 @@ impl eframe::App for AIzbikApp {
                         if self.search_query != txt {
                             self.search_query = txt;
                             self.filter_dirty = true;
-                            if self.search_source == SearchSource::SoundCloud {
+                            if self.search_source != SearchSource::Local {
                                 let trimmed = self.search_query.trim().to_string();
                                 if trimmed.chars().count() >= 2 {
                                     self.sc_debounce = Some((trimmed, Instant::now()));
@@ -1359,7 +1363,7 @@ impl eframe::App for AIzbikApp {
             if ime_submit {
                 match self.view {
                     AppView::Search => {
-                        if self.search_source == SearchSource::SoundCloud {
+                        if self.search_source != SearchSource::Local {
                             let q = self.search_query.trim().to_string();
                             if !q.is_empty() {
                                 self.start_sc_search(q);
@@ -1516,7 +1520,7 @@ impl eframe::App for AIzbikApp {
                     if self.search_query != prev_search {
                         self.filter_dirty = true;
                         if self.view == AppView::Search
-                            && self.search_source == SearchSource::SoundCloud
+                            && self.search_source != SearchSource::Local
                         {
                             let trimmed = self.search_query.trim().to_string();
                             if trimmed.chars().count() >= 2 {

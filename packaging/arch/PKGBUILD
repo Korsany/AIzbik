@@ -1,5 +1,5 @@
 pkgname=aizbik
-pkgver=1.1.0
+pkgver=1.2.0
 pkgrel=1
 pkgdesc="Minimalist, fast desktop music player with SoundCloud streaming and live karaoke lyrics"
 arch=('x86_64')

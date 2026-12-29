@@ -107,7 +107,18 @@ fn render_spotify(ui: &mut Ui, pal: &SkinPalette, st: &PlayerViewState<'_>) -> P
     );
     let source = st
         .track
-        .map(|t| if t.album.is_empty() { "AIzbik" } else { t.album.as_str() })
+        .map(|t| {
+            let fname = t.path.file_name().and_then(|s| s.to_str()).unwrap_or("");
+            if fname.starts_with("hm_") || t.album.eq_ignore_ascii_case("Hitmo") {
+                "Hitmo"
+            } else if fname.starts_with("sc_") || t.album.eq_ignore_ascii_case("SoundCloud") {
+                "SoundCloud"
+            } else if t.album.is_empty() {
+                "AIzbik"
+            } else {
+                t.album.as_str()
+            }
+        })
         .unwrap_or("AIzbik");
     ui.painter().text(
         pos2(mid, hc + 8.0),
