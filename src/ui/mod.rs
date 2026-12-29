@@ -367,6 +367,10 @@ impl AIzbikApp {
     }
 
     fn start_sc_search(&mut self, query: String) {
+        use crate::model::OnlineSource;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        static SC_FAILED_ONCE: AtomicBool = AtomicBool::new(false);
+
         let q = query.trim().to_string();
         if q.is_empty() {
             return;
@@ -375,9 +379,29 @@ impl AIzbikApp {
         self.sc_last_query = q.clone();
         self.sc_searching = true;
         self.sc_error = None;
+        let mode = self.cfg.online_source;
         let tx = self.bg_tx.clone();
         thread::spawn(move || {
-            let result = soundcloud::search_tracks(&q);
+            let result = match mode {
+                OnlineSource::Hitmo => crate::hitmo::search(&q, 25),
+                OnlineSource::SoundCloud => {
+                    SC_FAILED_ONCE.store(false, Ordering::Relaxed);
+                    soundcloud::search_tracks(&q)
+                }
+                OnlineSource::Auto => {
+                    if SC_FAILED_ONCE.load(Ordering::Relaxed) {
+                        crate::hitmo::search(&q, 25)
+                    } else {
+                        match soundcloud::search_tracks(&q) {
+                            Ok(list) => Ok(list),
+                            Err(_) => {
+                                SC_FAILED_ONCE.store(true, Ordering::Relaxed);
+                                crate::hitmo::search(&q, 25)
+                            }
+                        }
+                    }
+                }
+            };
             let _ = tx.send(BgResult::ScSearchDone { query: q, result });
         });
     }

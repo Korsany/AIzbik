@@ -6,8 +6,8 @@ use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::process::Command;
 
-const APP_VERSION: &str = "1.0.0";
-const APP_EXE: &[u8] = include_bytes!("../../target/x86_64-pc-windows-gnu/release/aizbik.exe");
+const APP_VERSION: &str = "1.1.0";
+const APP_EXE_GZ: &[u8] = include_bytes!("../../target/x86_64-pc-windows-gnu/release/aizbik.exe.gz");
 const APP_ICO: &[u8] = include_bytes!("../../assets/icon.ico");
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 
@@ -99,12 +99,27 @@ fn run_install(silent: bool) {
     }
 
     let exe_path = dir.join("aizbik.exe");
+    let gz_path = dir.join("aizbik.exe.gz");
     let ico_path = dir.join("icon.ico");
     let uninst_path = dir.join("Uninstall.exe");
 
-    if let Err(e) = fs::write(&exe_path, APP_EXE) {
+    if let Err(e) = fs::write(&gz_path, APP_EXE_GZ) {
         if !silent {
-            msg_box("Ошибка установки", &format!("Не удалось записать aizbik.exe:\n{e}"), 0x10);
+            msg_box("Ошибка установки", &format!("Не удалось записать архив:\n{e}"), 0x10);
+        }
+        return;
+    }
+    let gz_s = gz_path.to_string_lossy().replace('\'', "''");
+    let exe_s_raw = exe_path.to_string_lossy().replace('\'', "''");
+    let gunzip_ps = format!(
+        "$in=[IO.File]::OpenRead('{gz_s}');$gz=New-Object IO.Compression.GZipStream($in,[IO.Compression.CompressionMode]::Decompress);$out=[IO.File]::Create('{exe_s_raw}');$gz.CopyTo($out);$out.Dispose();$gz.Dispose();$in.Dispose()"
+    );
+    run_hidden("powershell", &["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &gunzip_ps]);
+    let _ = fs::remove_file(&gz_path);
+
+    if !exe_path.exists() {
+        if !silent {
+            msg_box("Ошибка установки", "Не удалось распаковать aizbik.exe.", 0x10);
         }
         return;
     }

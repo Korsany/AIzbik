@@ -24,6 +24,7 @@ pub struct ScTrack {
     pub is_progressive: bool,
     pub is_mp4: bool,
     pub track_authorization: String,
+    pub is_hitmo: bool,
 }
 
 fn agent() -> ureq::Agent {
@@ -271,6 +272,7 @@ fn search_with_cid(query: &str, cid: &str) -> Result<Vec<ScTrack>, String> {
             is_progressive: tr.format.protocol == "progressive",
             is_mp4: tr.format.mime_type.contains("mp4"),
             track_authorization: raw.track_authorization,
+            is_hitmo: false,
         });
     }
     Ok(out)
@@ -284,8 +286,11 @@ pub fn fetch_image_bytes(url: &str) -> Option<Vec<u8>> {
     if buf.is_empty() { None } else { Some(buf) }
 }
 
-/// Downloads & caches a SoundCloud track (and its 500x500 cover) locally for instant seeking/EQ/waveform.
+/// Downloads & caches an online track (SoundCloud or Hitmo) locally for instant seeking/EQ/waveform.
 pub fn download_and_cache(sc: &ScTrack) -> Result<Track, String> {
+    if sc.is_hitmo {
+        return crate::hitmo::download_and_cache(sc);
+    }
     let dir = cache_dir();
     let ext = if sc.is_mp4 { "m4a" } else { "mp3" };
     let audio_path = dir.join(format!("sc_{}.{ext}", sc.id));

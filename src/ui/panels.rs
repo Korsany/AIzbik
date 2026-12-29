@@ -9,8 +9,8 @@ use crate::ui::widgets::{
     icon_button, pill_button, play_circle_button, styled_slider, toggle_row, toggle_row_desc,
 };
 use egui::{
-    Align, Align2, Color32, CornerRadius, Layout, Mesh, RichText, ScrollArea, Sense, Shape, Stroke,
-    StrokeKind, TextFormat, TextureHandle, Ui, epaint::Vertex, pos2, text::LayoutJob, vec2,
+    Align, Align2, CornerRadius, Layout, RichText, ScrollArea, Sense, Stroke, StrokeKind,
+    TextFormat, TextureHandle, Ui, pos2, text::LayoutJob, vec2,
 };
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -1073,17 +1073,6 @@ fn render_playlists(
         });
 }
 
-fn paint_vertical_fade(painter: &egui::Painter, rect: egui::Rect, top: Color32, bottom: Color32) {
-    let mut mesh = Mesh::default();
-    mesh.vertices.push(Vertex { pos: rect.left_top(), uv: pos2(0.0, 0.0), color: top });
-    mesh.vertices.push(Vertex { pos: rect.right_top(), uv: pos2(0.0, 0.0), color: top });
-    mesh.vertices.push(Vertex { pos: rect.right_bottom(), uv: pos2(0.0, 0.0), color: bottom });
-    mesh.vertices.push(Vertex { pos: rect.left_bottom(), uv: pos2(0.0, 0.0), color: bottom });
-    mesh.add_triangle(0, 1, 2);
-    mesh.add_triangle(0, 2, 3);
-    painter.add(Shape::mesh(mesh));
-}
-
 fn render_lyrics_fullscreen(
     ui: &mut Ui,
     pal: &SkinPalette,
@@ -1093,23 +1082,29 @@ fn render_lyrics_fullscreen(
     let full = ui.max_rect();
     let wide = full.width() >= 700.0;
 
-    // Close / collapse button in top-right (Yandex Music style circular pill)
+    // Close / collapse button in top-right (perfectly centered circle + crisp chevron)
     let close_center = pos2(full.right() - 32.0, full.top() + 30.0);
     let close_rect = egui::Rect::from_center_size(close_center, vec2(38.0, 38.0));
-    ui.painter()
-        .circle_filled(close_center, 18.0, mix(pal.bg, pal.text, 0.09));
-    let mut cl_ui = ui.new_child(egui::UiBuilder::new().max_rect(close_rect));
-    if icon_button(
-        &mut cl_ui,
-        IconKind::ChevronDown,
-        36.0,
-        18.0,
-        pal.icon,
-        pal.pill_on,
-        "Закрыть текст (Esc)",
-    )
-    .clicked()
-    {
+    let cl_resp = ui.interact(close_rect, ui.id().with("lyrics_close_btn"), Sense::click());
+    let hov_t = ui
+        .ctx()
+        .animate_bool_responsive(cl_resp.id.with("hov"), cl_resp.hovered());
+    if cl_resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let bg = mix(pal.bg, pal.text, 0.09 + 0.08 * hov_t);
+    ui.painter().circle_filled(close_center, 18.0, bg);
+    let c = close_center;
+    let st_line = Stroke::new(2.2, pal.icon);
+    let p1 = pos2(c.x - 5.5, c.y - 2.2);
+    let p2 = pos2(c.x, c.y + 3.3);
+    let p3 = pos2(c.x + 5.5, c.y - 2.2);
+    ui.painter().line_segment([p1, p2], st_line);
+    ui.painter().line_segment([p2, p3], st_line);
+    ui.painter().circle_filled(p1, 1.1, pal.icon);
+    ui.painter().circle_filled(p2, 1.1, pal.icon);
+    ui.painter().circle_filled(p3, 1.1, pal.icon);
+    if cl_resp.on_hover_text("Закрыть текст (Esc)").clicked() {
         act.back_to_player = true;
     }
 
@@ -1426,7 +1421,20 @@ fn render_karaoke_lyrics(
                     } else {
                         let id = ui.id().with(("lyr_line", i));
                         let was_hov = ui.ctx().data(|d| d.get_temp::<bool>(id).unwrap_or(false));
-                        let col = if was_hov { hover_col } else { dim_col };
+                        let dist = active_idx
+                            .map(|a| i.abs_diff(a))
+                            .unwrap_or(1);
+                        let alpha = match dist {
+                            1 => 0.36,
+                            2 => 0.22,
+                            3 => 0.13,
+                            _ => 0.07,
+                        };
+                        let col = if was_hov {
+                            hover_col
+                        } else {
+                            with_alpha(pal.text, alpha)
+                        };
                         let mut job = LayoutJob::default();
                         job.wrap.max_width = rect.width() - 8.0;
                         if centered {
@@ -1477,13 +1485,6 @@ fn render_karaoke_lyrics(
 
             ui.add_space(v_pad);
         });
-
-    // Soft top & bottom fade masks so lyrics dissolve smoothly at the edges
-    let fade_h = 64.0_f32.min(rect.height() * 0.22);
-    let top_fade = egui::Rect::from_min_max(rect.min, pos2(rect.right(), rect.top() + fade_h));
-    let bot_fade = egui::Rect::from_min_max(pos2(rect.left(), rect.bottom() - fade_h), rect.max);
-    paint_vertical_fade(ui.painter(), top_fade, pal.bg_top, with_alpha(pal.bg_top, 0.0));
-    paint_vertical_fade(ui.painter(), bot_fade, with_alpha(pal.bg_bottom, 0.0), pal.bg_bottom);
 }
 
 fn render_settings(
@@ -1496,6 +1497,32 @@ fn render_settings(
         .id_salt("settings_scroll")
         .auto_shrink([false, false])
         .show(ui, |ui| {
+            section_card(ui, pal, "Источник онлайн-музыки", |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+                    for src in [
+                        crate::model::OnlineSource::Auto,
+                        crate::model::OnlineSource::SoundCloud,
+                        crate::model::OnlineSource::Hitmo,
+                    ] {
+                        if pill_button(ui, src.label(), st.cfg.online_source == src, pal).clicked() {
+                            st.cfg.online_source = src;
+                            act.config_changed = true;
+                        }
+                    }
+                });
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new(
+                        "В режиме «Авто» сначала пробуется SoundCloud; если он заблокирован, автоматически включается Hitmo.",
+                    )
+                    .font(font_reg(11.5))
+                    .color(pal.text_2),
+                );
+            });
+
+            ui.add_space(12.0);
+
             section_card(ui, pal, "Внешний вид", |ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = vec2(8.0, 8.0);

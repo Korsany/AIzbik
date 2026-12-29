@@ -298,11 +298,30 @@ impl TrackLyrics {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum OnlineSource {
+    #[default]
+    Auto,
+    SoundCloud,
+    Hitmo,
+}
+
+impl OnlineSource {
+    pub fn label(self) -> &'static str {
+        match self {
+            OnlineSource::Auto => "Авто (SC → Hitmo)",
+            OnlineSource::SoundCloud => "SoundCloud",
+            OnlineSource::Hitmo => "Hitmo (РФ)",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
     pub skin: SkinStyle,
     pub yandex_theme: YandexTheme,
+    pub online_source: OnlineSource,
     pub volume: f32,
     pub muted: bool,
     pub speed: f32,
@@ -325,6 +344,7 @@ impl Default for AppConfig {
         Self {
             skin: SkinStyle::Spotify,
             yandex_theme: YandexTheme::Dark,
+            online_source: OnlineSource::Auto,
             volume: 0.78,
             muted: false,
             speed: 1.0,
