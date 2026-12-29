@@ -130,18 +130,28 @@ pub fn draw_icon(painter: &Painter, center: Pos2, size: f32, kind: IconKind, col
     let pt = |x: f32, y: f32| pos2(ox + x * sc, oy + y * sc);
 
     match kind {
-        // Solid filled transport icons for punchy contrast inside circular buttons
+        // Solid filled transport icons with smooth rounded corners
         IconKind::Play => {
-            painter.add(Shape::convex_polygon(
-                vec![pt(7.2, 4.4), pt(20.0, 12.0), pt(7.2, 19.6)],
-                color,
-                Stroke::NONE,
-            ));
+            let verts = [pt(6.2, 4.0), pt(20.4, 12.0), pt(6.2, 20.0)];
+            let r = 2.0 * sc;
+            let mut pts = Vec::with_capacity(24);
+            for i in 0..3 {
+                let prev = verts[(i + 2) % 3];
+                let curr = verts[i];
+                let next = verts[(i + 1) % 3];
+                let d1 = (prev - curr).normalized();
+                let d2 = (next - curr).normalized();
+                let p_start = curr + d1 * r;
+                let p_end = curr + d2 * r;
+                pts.push(p_start);
+                pts.extend(cubic_points(p_start, curr, curr, p_end, 6));
+            }
+            painter.add(Shape::convex_polygon(pts, color, Stroke::NONE));
         }
         IconKind::Pause => {
-            let cr = CornerRadius::same((1.6 * sc).max(1.0) as u8);
-            painter.rect_filled(Rect::from_min_max(pt(6.2, 4.6), pt(10.0, 19.4)), cr, color);
-            painter.rect_filled(Rect::from_min_max(pt(14.0, 4.6), pt(17.8, 19.4)), cr, color);
+            let cr = CornerRadius::same((2.0 * sc).round().max(1.0) as u8);
+            painter.rect_filled(Rect::from_min_max(pt(5.8, 4.2), pt(10.0, 19.8)), cr, color);
+            painter.rect_filled(Rect::from_min_max(pt(14.0, 4.2), pt(18.2, 19.8)), cr, color);
         }
         IconKind::Next => {
             painter.add(Shape::convex_polygon(
@@ -203,7 +213,7 @@ pub fn draw_icon(painter: &Painter, center: Pos2, size: f32, kind: IconKind, col
         IconKind::Muted => draw_lucide(painter, center, size, '\u{E1AC}', color),
         IconKind::Queue | IconKind::QueueList => draw_lucide(painter, center, size, '\u{E2E2}', color),
         IconKind::Lyrics | IconKind::LyricsY | IconKind::Comment => {
-            draw_lucide(painter, center, size, '\u{E349}', color) // mic-vocal
+            draw_lucide(painter, center, size, '\u{E575}', color) // message-square-text
         }
         IconKind::Sliders => draw_lucide(painter, center, size, '\u{E29A}', color),
         IconKind::Playlist | IconKind::ListBullets => {
@@ -326,12 +336,12 @@ pub fn play_circle_button(
     let icon_offset = if playing {
         Vec2::ZERO
     } else {
-        vec2(diameter * 0.025, 0.0)
+        vec2(diameter * 0.018, 0.0)
     };
     draw_icon(
         ui.painter(),
         rect.center() + icon_offset,
-        diameter * 0.42,
+        diameter * 0.46,
         if playing {
             IconKind::Pause
         } else {

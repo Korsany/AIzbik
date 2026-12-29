@@ -133,9 +133,6 @@ fn render_spotify(ui: &mut Ui, pal: &SkinPalette, st: &PlayerViewState<'_>) -> P
     if icon_button(&mut lyr_ui, IconKind::LyricsY, 38.0, 19.0, lyr_col, pal.pill_on, "Текст песни (L)").clicked() {
         act.open_view = Some(AppView::Lyrics);
     }
-    if st.has_lyrics {
-        ui.painter().circle_filled(pos2(cl + 34.0, row_y + 18.0), 2.0, pal.accent);
-    }
 
     let mut q_ui = ui.new_child(
         egui::UiBuilder::new().max_rect(egui::Rect::from_center_size(pos2(cl + cw - 34.0, row_y), vec2(40.0, 40.0))),
@@ -158,9 +155,6 @@ fn render_spotify(ui: &mut Ui, pal: &SkinPalette, st: &PlayerViewState<'_>) -> P
         egui::UiBuilder::new().max_rect(egui::Rect::from_center_size(pos2(mid - outer, tr_y), vec2(40.0, 40.0))),
     );
     let sh_resp = icon_button(&mut sh_ui, IconKind::Shuffle, 38.0, 20.0, if st.shuffle { pal.accent } else { pal.icon }, pal.pill_on, "Перемешать (S)");
-    if st.shuffle {
-        ui.painter().circle_filled(pos2(mid - outer, tr_y + 20.0), 2.2, pal.accent);
-    }
     if sh_resp.clicked() {
         act.toggle_shuffle = true;
     }
@@ -198,9 +192,6 @@ fn render_spotify(ui: &mut Ui, pal: &SkinPalette, st: &PlayerViewState<'_>) -> P
         RepeatMode::One => (IconKind::RepeatOne, pal.accent),
     };
     let rp_resp = icon_button(&mut rp_ui, rk, 38.0, 20.0, rc, pal.pill_on, "Повтор (R)");
-    if !matches!(st.repeat, RepeatMode::Off) {
-        ui.painter().circle_filled(pos2(mid + outer, tr_y + 20.0), 2.2, pal.accent);
-    }
     if rp_resp.clicked() {
         act.cycle_repeat = true;
     }
