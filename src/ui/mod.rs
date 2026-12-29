@@ -1316,7 +1316,73 @@ impl eframe::App for AIzbikApp {
         let mut panel_act = None;
 
         #[cfg(target_os = "android")]
-        crate::android::set_soft_keyboard(ctx.wants_keyboard_input());
+        {
+            let wants_kb = ctx.wants_keyboard_input();
+            let cur_text = match self.view {
+                AppView::Search => self.search_query.as_str(),
+                AppView::Playlists => self.new_playlist_name.as_str(),
+                _ => "",
+            };
+            crate::android::set_soft_keyboard(wants_kb, cur_text);
+            let (ime_text, ime_submit) = crate::android::take_ime_events();
+            if let Some(txt) = ime_text {
+                match self.view {
+                    AppView::Search => {
+                        if self.search_query != txt {
+                            self.search_query = txt;
+                            self.filter_dirty = true;
+                            if self.search_source == SearchSource::SoundCloud {
+                                let trimmed = self.search_query.trim().to_string();
+                                if trimmed.chars().count() >= 2 {
+                                    self.sc_debounce = Some((trimmed, Instant::now()));
+                                } else {
+                                    self.sc_debounce = None;
+                                }
+                            }
+                        }
+                    }
+                    AppView::Playlists => {
+                        self.new_playlist_name = txt;
+                    }
+                    _ => {}
+                }
+                ctx.request_repaint();
+            }
+            if ime_submit {
+                match self.view {
+                    AppView::Search => {
+                        if self.search_source == SearchSource::SoundCloud {
+                            let q = self.search_query.trim().to_string();
+                            if !q.is_empty() {
+                                self.start_sc_search(q);
+                            }
+                        }
+                    }
+                    AppView::Playlists => {
+                        let name = self.new_playlist_name.trim().to_string();
+                        if !name.is_empty() {
+                            self.cfg.playlists.push(Playlist {
+                                name,
+                                tracks: Vec::new(),
+                            });
+                            self.selected_playlist = Some(self.cfg.playlists.len() - 1);
+                            self.new_playlist_name.clear();
+                            self.config_dirty = true;
+                        }
+                    }
+                    _ => {}
+                }
+                ctx.memory_mut(|m| {
+                    if let Some(id) = m.focused() {
+                        m.surrender_focus(id);
+                    }
+                });
+                ctx.request_repaint();
+            }
+            if wants_kb {
+                ctx.request_repaint_after(Duration::from_millis(60));
+            }
+        }
 
         #[cfg(target_os = "android")]
         let panel_margin = {

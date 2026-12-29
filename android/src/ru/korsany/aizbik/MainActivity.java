@@ -9,11 +9,18 @@ import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.text.Editable;
+import android.text.InputType;
+import android.text.TextWatcher;
+import android.view.KeyEvent;
 import android.view.View;
 import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowManager;
+import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
+import android.widget.EditText;
+import android.widget.FrameLayout;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -23,7 +30,12 @@ public class MainActivity extends NativeActivity {
         System.loadLibrary("aizbik");
     }
 
+    private EditText hiddenInput;
+    private boolean suppressWatcher = false;
+
     private static native void nativeSetInsets(float topDp, float bottomDp);
+    private static native void nativeOnTextChanged(String text);
+    private static native void nativeOnTextSubmit();
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -61,7 +73,51 @@ public class MainActivity extends NativeActivity {
         });
         decor.requestApplyInsets();
 
+        setupHiddenImeInput();
         requestRuntimePermissions();
+    }
+
+    private void setupHiddenImeInput() {
+        hiddenInput = new EditText(this);
+        hiddenInput.setAlpha(0f);
+        hiddenInput.setBackground(null);
+        hiddenInput.setSingleLine(true);
+        hiddenInput.setImeOptions(EditorInfo.IME_ACTION_SEARCH | EditorInfo.IME_FLAG_NO_EXTRACT_UI);
+        hiddenInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_NORMAL);
+
+        hiddenInput.addTextChangedListener(new TextWatcher() {
+            @Override
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+
+            @Override
+            public void onTextChanged(CharSequence s, int start, int before, int count) {}
+
+            @Override
+            public void afterTextChanged(Editable s) {
+                if (!suppressWatcher) {
+                    nativeOnTextChanged(s.toString());
+                }
+            }
+        });
+
+        hiddenInput.setOnEditorActionListener((v, actionId, event) -> {
+            if (actionId == EditorInfo.IME_ACTION_SEARCH
+                || actionId == EditorInfo.IME_ACTION_DONE
+                || actionId == EditorInfo.IME_ACTION_GO
+                || (event != null && event.getKeyCode() == KeyEvent.KEYCODE_ENTER && event.getAction() == KeyEvent.ACTION_DOWN)) {
+                nativeOnTextSubmit();
+                InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+                if (imm != null) {
+                    imm.hideSoftInputFromWindow(hiddenInput.getWindowToken(), 0);
+                }
+                hiddenInput.clearFocus();
+                return true;
+            }
+            return false;
+        });
+
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(1, 1);
+        addContentView(hiddenInput, lp);
     }
 
     private void requestRuntimePermissions() {
@@ -83,16 +139,22 @@ public class MainActivity extends NativeActivity {
         }
     }
 
-    public void setSoftKeyboard(final boolean visible) {
+    public void setSoftKeyboard(final boolean visible, final String initialText) {
         runOnUiThread(() -> {
+            if (hiddenInput == null) return;
             InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
             if (imm == null) return;
-            View v = getWindow().getDecorView();
             if (visible) {
-                v.requestFocus();
-                imm.showSoftInput(v, InputMethodManager.SHOW_IMPLICIT);
+                suppressWatcher = true;
+                String safe = initialText != null ? initialText : "";
+                hiddenInput.setText(safe);
+                hiddenInput.setSelection(safe.length());
+                suppressWatcher = false;
+                hiddenInput.requestFocus();
+                imm.showSoftInput(hiddenInput, InputMethodManager.SHOW_IMPLICIT);
             } else {
-                imm.hideSoftInputFromWindow(v.getWindowToken(), 0);
+                hiddenInput.clearFocus();
+                imm.hideSoftInputFromWindow(hiddenInput.getWindowToken(), 0);
             }
         });
     }

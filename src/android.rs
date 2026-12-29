@@ -3,7 +3,7 @@
 use crate::media_keys::MediaKeyCmd;
 use crossbeam_channel::Sender;
 use jni::JavaVM;
-use jni::objects::{GlobalRef, JClass, JObject, JValue};
+use jni::objects::{GlobalRef, JClass, JObject, JString, JValue};
 use jni::sys::{jfloat, jint};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
@@ -18,6 +18,7 @@ static DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
 static INSETS: Mutex<(f32, f32)> = Mutex::new((28.0, 16.0)); // (top_dp, bottom_dp)
 static MEDIA_TX: OnceLock<Mutex<Option<Sender<MediaKeyCmd>>>> = OnceLock::new();
 static KEYBOARD_OPEN: Mutex<bool> = Mutex::new(false);
+static IME_STATE: Mutex<(Option<String>, bool)> = Mutex::new((None, false));
 
 pub fn init_bridge(app: &android_activity::AndroidApp) {
     if let Some(p) = app.internal_data_path() {
@@ -59,7 +60,7 @@ pub fn safe_insets() -> (f32, f32) {
     INSETS.lock().map(|g| *g).unwrap_or((28.0, 16.0))
 }
 
-pub fn set_soft_keyboard(visible: bool) {
+pub fn set_soft_keyboard(visible: bool, initial_text: &str) {
     let Ok(mut state) = KEYBOARD_OPEN.lock() else {
         return;
     };
@@ -71,12 +72,24 @@ pub fn set_soft_keyboard(visible: bool) {
         return;
     };
     if let Ok(mut env) = bridge.vm.attach_current_thread() {
-        let _ = env.call_method(
-            bridge.activity.as_obj(),
-            "setSoftKeyboard",
-            "(Z)V",
-            &[JValue::Bool(visible as u8)],
-        );
+        if let Ok(j_text) = env.new_string(initial_text) {
+            let _ = env.call_method(
+                bridge.activity.as_obj(),
+                "setSoftKeyboard",
+                "(ZLjava/lang/String;)V",
+                &[JValue::Bool(visible as u8), JValue::Object(&j_text)],
+            );
+        }
+    }
+}
+
+pub fn take_ime_events() -> (Option<String>, bool) {
+    if let Ok(mut g) = IME_STATE.lock() {
+        let text = g.0.take();
+        let submit = std::mem::take(&mut g.1);
+        (text, submit)
+    } else {
+        (None, false)
     }
 }
 
@@ -143,6 +156,35 @@ pub extern "system" fn Java_ru_korsany_aizbik_MainActivity_nativeSetInsets(
 ) {
     if let Ok(mut g) = INSETS.lock() {
         *g = (top_dp.max(0.0), bottom_dp.max(0.0));
+    }
+}
+
+/// Called from Java MainActivity hidden EditText whenever soft keyboard text changes.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_ru_korsany_aizbik_MainActivity_nativeOnTextChanged(
+    mut env: jni::JNIEnv<'_>,
+    _cls: JClass<'_>,
+    text: JString<'_>,
+) {
+    if let Ok(s) = env.get_string(&text) {
+        let rust_s: String = s.into();
+        if let Ok(mut g) = IME_STATE.lock() {
+            g.0 = Some(rust_s);
+        }
+    }
+}
+
+/// Called from Java MainActivity hidden EditText when user presses Search/Done/Enter.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_ru_korsany_aizbik_MainActivity_nativeOnTextSubmit(
+    _env: jni::JNIEnv<'_>,
+    _cls: JClass<'_>,
+) {
+    if let Ok(mut g) = IME_STATE.lock() {
+        g.1 = true;
+    }
+    if let Ok(mut k) = KEYBOARD_OPEN.lock() {
+        *k = false;
     }
 }
 
