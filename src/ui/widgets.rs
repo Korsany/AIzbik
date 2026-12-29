@@ -112,16 +112,25 @@ pub fn draw_logo_wave(painter: &Painter, rect: Rect, color: Color32, level: f32,
     }
 }
 
-/// Crisp cubic-Bezier vector icon painter based on Alisound's 24×24 viewBox paths.
+fn font_lucide(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name("lucide".into()))
+}
+
+fn draw_lucide(painter: &Painter, center: Pos2, size: f32, ch: char, color: Color32) {
+    let mut buf = [0u8; 4];
+    let s = ch.encode_utf8(&mut buf);
+    painter.text(center, Align2::CENTER_CENTER, s, font_lucide(size), color);
+}
+
+/// Renders crisp Lucide icon glyphs (and solid filled shapes for transport/active icons).
 pub fn draw_icon(painter: &Painter, center: Pos2, size: f32, kind: IconKind, color: Color32) {
     let sc = size / 24.0;
     let ox = center.x - 12.0 * sc;
     let oy = center.y - 12.0 * sc;
     let pt = |x: f32, y: f32| pos2(ox + x * sc, oy + y * sc);
-    let sw = (1.9 * sc).clamp(1.25, 2.3);
-    let s = Stroke::new(sw, color);
 
     match kind {
+        // Solid filled transport icons for punchy contrast inside circular buttons
         IconKind::Play => {
             painter.add(Shape::convex_polygon(
                 vec![pt(7.2, 4.4), pt(20.0, 12.0), pt(7.2, 19.6)],
@@ -158,47 +167,7 @@ pub fn draw_icon(painter: &Painter, center: Pos2, size: f32, kind: IconKind, col
                 color,
             );
         }
-        IconKind::Shuffle => {
-            // Exact smooth S-curves from Alisound Icons.kt
-            let mut p1 = vec![pt(3.0, 7.0), pt(6.0, 7.0)];
-            p1.extend(cubic_points(pt(6.0, 7.0), pt(9.4, 7.0), pt(10.6, 9.4), pt(12.0, 12.0), 10));
-            p1.extend(cubic_points(pt(12.0, 12.0), pt(13.4, 14.6), pt(14.6, 17.0), pt(18.0, 17.0), 10));
-            p1.push(pt(20.6, 17.0));
-            draw_polyline_round(painter, p1, s);
-            draw_polyline_round(painter, vec![pt(18.2, 14.4), pt(20.8, 17.0), pt(18.2, 19.6)], s);
-
-            let mut p2 = vec![pt(3.0, 17.0), pt(6.0, 17.0)];
-            p2.extend(cubic_points(pt(6.0, 17.0), pt(8.0, 17.0), pt(9.2, 16.2), pt(10.2, 14.9), 8));
-            draw_polyline_round(painter, p2, s);
-
-            let mut p3 = vec![pt(13.8, 9.1)];
-            p3.extend(cubic_points(pt(13.8, 9.1), pt(14.8, 7.8), pt(16.0, 7.0), pt(18.0, 7.0), 8));
-            p3.push(pt(20.6, 7.0));
-            draw_polyline_round(painter, p3, s);
-            draw_polyline_round(painter, vec![pt(18.2, 4.4), pt(20.8, 7.0), pt(18.2, 9.6)], s);
-        }
-        IconKind::Repeat | IconKind::RepeatOne => {
-            let mut top = vec![pt(4.0, 11.2), pt(4.0, 9.6)];
-            top.extend(cubic_points(pt(4.0, 9.6), pt(4.0, 7.6), pt(5.6, 6.0), pt(7.6, 6.0), 8));
-            top.push(pt(19.2, 6.0));
-            draw_polyline_round(painter, top, s);
-            draw_polyline_round(painter, vec![pt(16.6, 3.4), pt(19.2, 6.0), pt(16.6, 8.6)], s);
-
-            let mut bot = vec![pt(20.0, 12.8), pt(20.0, 14.4)];
-            bot.extend(cubic_points(pt(20.0, 14.4), pt(20.0, 16.4), pt(18.4, 18.0), pt(16.4, 18.0), 8));
-            bot.push(pt(4.8, 18.0));
-            draw_polyline_round(painter, bot, s);
-            draw_polyline_round(painter, vec![pt(7.4, 15.4), pt(4.8, 18.0), pt(7.4, 20.6)], s);
-
-            if matches!(kind, IconKind::RepeatOne) {
-                draw_polyline_round(
-                    painter,
-                    vec![pt(10.6, 10.6), pt(12.4, 9.5), pt(12.4, 14.7)],
-                    Stroke::new((1.7 * sc).max(1.2), color),
-                );
-            }
-        }
-        IconKind::Heart | IconKind::HeartFilled => {
+        IconKind::HeartFilled => {
             let mut pts = Vec::with_capacity(48);
             pts.push(pt(12.0, 20.3));
             pts.extend(cubic_points(pt(12.0, 20.3), pt(12.0, 20.3), pt(3.2, 14.6), pt(3.2, 8.9), 10));
@@ -207,218 +176,51 @@ pub fn draw_icon(painter: &Painter, center: Pos2, size: f32, kind: IconKind, col
             pts.extend(cubic_points(pt(12.0, 6.5), pt(12.9, 5.1), pt(14.4, 4.2), pt(16.1, 4.2), 6));
             pts.extend(cubic_points(pt(16.1, 4.2), pt(18.6, 4.2), pt(20.8, 6.1), pt(20.8, 8.9), 8));
             pts.extend(cubic_points(pt(20.8, 8.9), pt(20.8, 14.6), pt(12.0, 20.3), pt(12.0, 20.3), 10));
-            if matches!(kind, IconKind::HeartFilled) {
-                // Smooth fan mesh fill centered inside the heart
-                let mut mesh = Mesh::default();
-                let hub = pt(12.0, 11.4);
-                mesh.vertices.push(Vertex {
-                    pos: hub,
-                    uv: pos2(0.0, 0.0),
-                    color,
-                });
-                for &p in &pts {
-                    mesh.vertices.push(Vertex {
-                        pos: p,
-                        uv: pos2(0.0, 0.0),
-                        color,
-                    });
-                }
-                for i in 1..(pts.len() as u32) {
-                    mesh.add_triangle(0, i, i + 1);
-                }
-                mesh.add_triangle(0, pts.len() as u32, 1);
-                painter.add(Shape::mesh(mesh));
-            } else {
-                painter.add(Shape::closed_line(pts, s));
+            let mut mesh = Mesh::default();
+            mesh.vertices.push(Vertex { pos: pt(12.0, 11.4), uv: pos2(0.0, 0.0), color });
+            for &p in &pts {
+                mesh.vertices.push(Vertex { pos: p, uv: pos2(0.0, 0.0), color });
             }
-        }
-        IconKind::Volume | IconKind::VolumeLow | IconKind::Muted => {
-            painter.add(Shape::convex_polygon(
-                vec![
-                    pt(3.5, 9.0),
-                    pt(7.8, 9.0),
-                    pt(12.2, 5.0),
-                    pt(12.2, 19.0),
-                    pt(7.8, 15.0),
-                    pt(3.5, 15.0),
-                ],
-                color,
-                Stroke::NONE,
-            ));
-            if matches!(kind, IconKind::Muted) {
-                draw_polyline_round(painter, vec![pt(15.5, 9.0), pt(20.5, 15.0)], s);
-                draw_polyline_round(painter, vec![pt(20.5, 9.0), pt(15.5, 15.0)], s);
-            } else {
-                let wave1 = cubic_points(pt(15.2, 8.6), pt(16.8, 10.2), pt(16.8, 13.8), pt(15.2, 15.4), 8);
-                let mut w1 = vec![pt(15.2, 8.6)];
-                w1.extend(wave1);
-                draw_polyline_round(painter, w1, s);
-                if matches!(kind, IconKind::Volume) {
-                    let wave2 = cubic_points(pt(17.8, 5.8), pt(21.4, 9.2), pt(21.4, 14.8), pt(17.8, 18.2), 10);
-                    let mut w2 = vec![pt(17.8, 5.8)];
-                    w2.extend(wave2);
-                    draw_polyline_round(painter, w2, s);
-                }
+            for i in 1..(pts.len() as u32) {
+                mesh.add_triangle(0, i, i + 1);
             }
-        }
-        IconKind::Queue => {
-            draw_polyline_round(painter, vec![pt(4.0, 6.5), pt(20.0, 6.5)], s);
-            draw_polyline_round(painter, vec![pt(4.0, 12.0), pt(13.5, 12.0)], s);
-            draw_polyline_round(painter, vec![pt(4.0, 17.5), pt(13.5, 17.5)], s);
-            painter.add(Shape::convex_polygon(
-                vec![pt(16.0, 11.4), pt(20.6, 14.7), pt(16.0, 18.0)],
-                color,
-                Stroke::NONE,
-            ));
-        }
-        IconKind::Lyrics => {
-            let rect = Rect::from_min_max(pt(4.0, 4.5), pt(20.0, 16.0));
-            painter.rect_stroke(rect, CornerRadius::same((3.0 * sc) as u8), s, StrokeKind::Inside);
-            draw_polyline_round(painter, vec![pt(7.5, 8.6), pt(16.5, 8.6)], s);
-            draw_polyline_round(painter, vec![pt(7.5, 12.2), pt(13.5, 12.2)], s);
-            draw_polyline_round(painter, vec![pt(9.0, 16.0), pt(7.0, 19.8), pt(12.2, 16.0)], s);
-        }
-        IconKind::Sliders => {
-            for (x, y) in [(6.5, 9.5), (12.0, 14.8), (17.5, 8.2)] {
-                draw_polyline_round(painter, vec![pt(x, 4.2), pt(x, 19.8)], s);
-                painter.circle_filled(pt(x, y), 2.3 * sc, color);
-            }
-        }
-        IconKind::Playlist => {
-            draw_polyline_round(painter, vec![pt(4.0, 6.5), pt(15.5, 6.5)], s);
-            draw_polyline_round(painter, vec![pt(4.0, 12.0), pt(15.5, 12.0)], s);
-            draw_polyline_round(painter, vec![pt(4.0, 17.5), pt(11.5, 17.5)], s);
-            draw_polyline_round(painter, vec![pt(17.5, 13.0), pt(17.5, 20.0)], s);
-            draw_polyline_round(painter, vec![pt(14.0, 16.5), pt(21.0, 16.5)], s);
-        }
-        IconKind::FolderPlus => {
-            let pts = vec![
-                pt(3.5, 6.2),
-                pt(9.8, 6.2),
-                pt(11.8, 8.6),
-                pt(20.5, 8.6),
-                pt(20.5, 18.6),
-                pt(3.5, 18.6),
-            ];
-            painter.add(Shape::closed_line(pts, s));
-            draw_polyline_round(painter, vec![pt(12.0, 11.4), pt(12.0, 16.2)], s);
-            draw_polyline_round(painter, vec![pt(9.6, 13.8), pt(14.4, 13.8)], s);
-        }
-        IconKind::Refresh => {
-            let c = pt(12.0, 12.0);
-            let rad = 7.4 * sc;
-            let mut pts = Vec::with_capacity(22);
-            for i in 0..=20 {
-                let a = -0.35 + (i as f32 / 20.0) * std::f32::consts::PI * 1.62;
-                pts.push(pos2(c.x + a.cos() * rad, c.y + a.sin() * rad));
-            }
-            draw_polyline_round(painter, pts.clone(), s);
-            if let Some(&end) = pts.last() {
-                draw_polyline_round(
-                    painter,
-                    vec![end + vec2(-3.2 * sc, -1.6 * sc), end, end + vec2(-0.2 * sc, 3.4 * sc)],
-                    s,
-                );
-            }
-        }
-        IconKind::Close => {
-            draw_polyline_round(painter, vec![pt(6.2, 6.2), pt(17.8, 17.8)], s);
-            draw_polyline_round(painter, vec![pt(17.8, 6.2), pt(6.2, 17.8)], s);
-        }
-        IconKind::Plus => {
-            draw_polyline_round(painter, vec![pt(12.0, 5.0), pt(12.0, 19.0)], s);
-            draw_polyline_round(painter, vec![pt(5.0, 12.0), pt(19.0, 12.0)], s);
-        }
-        IconKind::Trash => {
-            draw_polyline_round(painter, vec![pt(4.5, 7.2), pt(19.5, 7.2)], s);
-            draw_polyline_round(painter, vec![pt(9.2, 4.5), pt(14.8, 4.5)], s);
-            let body = Rect::from_min_max(pt(6.4, 7.4), pt(17.6, 19.6));
-            painter.rect_stroke(body, CornerRadius::same((2.0 * sc) as u8), s, StrokeKind::Inside);
-            draw_polyline_round(painter, vec![pt(10.0, 10.6), pt(10.0, 16.4)], s);
-            draw_polyline_round(painter, vec![pt(14.0, 10.6), pt(14.0, 16.4)], s);
-        }
-        IconKind::ChevronUp => {
-            draw_polyline_round(painter, vec![pt(6.5, 14.5), pt(12.0, 9.0), pt(17.5, 14.5)], s);
-        }
-        IconKind::ChevronDown => {
-            draw_polyline_round(painter, vec![pt(6.5, 9.5), pt(12.0, 15.0), pt(17.5, 9.5)], s);
-        }
-        IconKind::Back => {
-            draw_polyline_round(painter, vec![pt(14.5, 6.0), pt(8.5, 12.0), pt(14.5, 18.0)], s);
-        }
-        IconKind::Search => {
-            painter.circle_stroke(pt(10.6, 10.6), 5.6 * sc, s);
-            draw_polyline_round(painter, vec![pt(14.9, 14.9), pt(19.4, 19.4)], s);
-        }
-        IconKind::MoreV => {
-            painter.circle_filled(pt(12.0, 5.5), 1.8 * sc, color);
-            painter.circle_filled(pt(12.0, 12.0), 1.8 * sc, color);
-            painter.circle_filled(pt(12.0, 18.5), 1.8 * sc, color);
-        }
-        IconKind::HeartOff => {
-            let mut pts = Vec::with_capacity(48);
-            pts.push(pt(12.0, 20.3));
-            pts.extend(cubic_points(pt(12.0, 20.3), pt(12.0, 20.3), pt(3.2, 14.6), pt(3.2, 8.9), 10));
-            pts.extend(cubic_points(pt(3.2, 8.9), pt(3.2, 6.1), pt(5.4, 4.2), pt(7.9, 4.2), 8));
-            pts.extend(cubic_points(pt(7.9, 4.2), pt(9.6, 4.2), pt(11.1, 5.1), pt(12.0, 6.5), 6));
-            pts.extend(cubic_points(pt(12.0, 6.5), pt(12.9, 5.1), pt(14.4, 4.2), pt(16.1, 4.2), 6));
-            pts.extend(cubic_points(pt(16.1, 4.2), pt(18.6, 4.2), pt(20.8, 6.1), pt(20.8, 8.9), 8));
-            pts.extend(cubic_points(pt(20.8, 8.9), pt(20.8, 14.6), pt(12.0, 20.3), pt(12.0, 20.3), 10));
-            painter.add(Shape::closed_line(pts, s));
-            draw_polyline_round(painter, vec![pt(4.2, 3.6), pt(19.8, 20.4)], s);
-        }
-        IconKind::PlusCircle => {
-            let thin = Stroke::new((1.5 * sc).clamp(1.2, 2.0), color);
-            painter.circle_stroke(pt(12.0, 12.0), 10.0 * sc, thin);
-            draw_polyline_round(painter, vec![pt(12.0, 7.2), pt(12.0, 16.8)], thin);
-            draw_polyline_round(painter, vec![pt(7.2, 12.0), pt(16.8, 12.0)], thin);
+            mesh.add_triangle(0, pts.len() as u32, 1);
+            painter.add(Shape::mesh(mesh));
         }
         IconKind::CheckCircle => {
             painter.circle_filled(pt(12.0, 12.0), 10.4 * sc, color);
             let check_s = Stroke::new((2.0 * sc).clamp(1.4, 2.4), Color32::from_rgb(0x10, 0x10, 0x10));
             draw_polyline_round(painter, vec![pt(7.2, 12.4), pt(10.5, 15.6), pt(16.8, 9.2)], check_s);
         }
-        IconKind::LyricsY => {
-            draw_polyline_round(painter, vec![pt(4.5, 6.0), pt(4.5, 4.5), pt(15.5, 4.5), pt(15.5, 6.0)], s);
-            draw_polyline_round(painter, vec![pt(10.0, 4.5), pt(10.0, 19.5)], s);
-            draw_polyline_round(painter, vec![pt(14.2, 10.5), pt(20.0, 10.5)], s);
-            draw_polyline_round(painter, vec![pt(14.2, 15.0), pt(20.0, 15.0)], s);
-            draw_polyline_round(painter, vec![pt(10.0, 19.5), pt(20.0, 19.5)], s);
+        // Crisp Lucide vector font glyphs
+        IconKind::Shuffle => draw_lucide(painter, center, size, '\u{E15E}', color),
+        IconKind::Repeat => draw_lucide(painter, center, size, '\u{E146}', color),
+        IconKind::RepeatOne => draw_lucide(painter, center, size, '\u{E1FD}', color),
+        IconKind::Heart => draw_lucide(painter, center, size, '\u{E0F2}', color),
+        IconKind::HeartOff => draw_lucide(painter, center, size, '\u{E295}', color),
+        IconKind::Volume => draw_lucide(painter, center, size, '\u{E1AB}', color),
+        IconKind::VolumeLow => draw_lucide(painter, center, size, '\u{E1AA}', color),
+        IconKind::Muted => draw_lucide(painter, center, size, '\u{E1AC}', color),
+        IconKind::Queue | IconKind::QueueList => draw_lucide(painter, center, size, '\u{E2E2}', color),
+        IconKind::Lyrics | IconKind::LyricsY | IconKind::Comment => {
+            draw_lucide(painter, center, size, '\u{E349}', color) // mic-vocal
         }
-        IconKind::ListBullets => {
-            for y in [6.5, 12.0, 17.5] {
-                painter.circle_filled(pt(5.0, y), 1.6 * sc, color);
-                draw_polyline_round(painter, vec![pt(9.8, y), pt(20.5, y)], s);
-            }
+        IconKind::Sliders => draw_lucide(painter, center, size, '\u{E29A}', color),
+        IconKind::Playlist | IconKind::ListBullets => {
+            draw_lucide(painter, center, size, '\u{E2E0}', color) // list-music
         }
-        IconKind::QueueList => {
-            draw_polyline_round(painter, vec![pt(4.0, 6.5), pt(20.0, 6.5)], s);
-            draw_polyline_round(painter, vec![pt(4.0, 12.0), pt(20.0, 12.0)], s);
-            draw_polyline_round(painter, vec![pt(4.0, 17.5), pt(13.0, 17.5)], s);
-            painter.add(Shape::convex_polygon(
-                vec![pt(16.0, 14.6), pt(21.0, 17.5), pt(16.0, 20.4)],
-                color,
-                Stroke::NONE,
-            ));
-        }
-        IconKind::Comment => {
-            let rect = Rect::from_min_max(pt(3.6, 4.4), pt(20.4, 16.4));
-            painter.rect_stroke(rect, CornerRadius::same((2.2 * sc) as u8), s, StrokeKind::Inside);
-            draw_polyline_round(painter, vec![pt(8.2, 9.0), pt(15.8, 9.0)], s);
-            draw_polyline_round(painter, vec![pt(8.2, 12.2), pt(13.8, 12.2)], s);
-            draw_polyline_round(painter, vec![pt(8.0, 16.4), pt(6.0, 20.2), pt(11.4, 16.4)], s);
-        }
-        IconKind::Gear => {
-            let c = pt(12.0, 12.0);
-            painter.circle_stroke(c, 3.1 * sc, s);
-            painter.circle_stroke(c, 6.4 * sc, Stroke::new((1.65 * sc).clamp(1.2, 2.1), color));
-            for i in 0..8 {
-                let a = (i as f32 / 8.0) * std::f32::consts::TAU;
-                let p0 = pos2(c.x + a.cos() * 6.5 * sc, c.y + a.sin() * 6.5 * sc);
-                let p1 = pos2(c.x + a.cos() * 9.0 * sc, c.y + a.sin() * 9.0 * sc);
-                painter.line_segment([p0, p1], Stroke::new((2.1 * sc).clamp(1.4, 2.6), color));
-            }
-        }
+        IconKind::FolderPlus => draw_lucide(painter, center, size, '\u{E0D9}', color),
+        IconKind::Refresh => draw_lucide(painter, center, size, '\u{E145}', color),
+        IconKind::Close => draw_lucide(painter, center, size, '\u{E1B2}', color),
+        IconKind::Plus => draw_lucide(painter, center, size, '\u{E13D}', color),
+        IconKind::Trash => draw_lucide(painter, center, size, '\u{E18E}', color),
+        IconKind::ChevronUp => draw_lucide(painter, center, size, '\u{E070}', color),
+        IconKind::ChevronDown => draw_lucide(painter, center, size, '\u{E06D}', color),
+        IconKind::Back => draw_lucide(painter, center, size, '\u{E06E}', color),
+        IconKind::Search => draw_lucide(painter, center, size, '\u{E151}', color),
+        IconKind::MoreV => draw_lucide(painter, center, size, '\u{E0B7}', color),
+        IconKind::PlusCircle => draw_lucide(painter, center, size, '\u{E081}', color),
+        IconKind::Gear => draw_lucide(painter, center, size, '\u{E154}', color),
     }
 }
 

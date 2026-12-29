@@ -13,6 +13,7 @@ use egui::{FontData, FontDefinitions, FontFamily, IconData, ViewportBuilder};
 use std::sync::Arc;
 
 const ICON_PNG: &[u8] = include_bytes!("../assets/icon.png");
+const LUCIDE_TTF: &[u8] = include_bytes!("../assets/lucide.ttf");
 
 fn load_window_icon() -> Option<Arc<IconData>> {
     let img = image::load_from_memory(ICON_PNG).ok()?.to_rgba8();
@@ -143,6 +144,14 @@ fn configure_fonts(ctx: &egui::Context) {
         }
     }
 
+    fonts.font_data.insert(
+        "lucide".to_owned(),
+        Arc::new(FontData::from_static(LUCIDE_TTF)),
+    );
+    fonts
+        .families
+        .insert(FontFamily::Name("lucide".into()), vec!["lucide".to_owned()]);
+
     ctx.set_fonts(fonts);
 }
 
@@ -160,6 +169,7 @@ fn main() -> eframe::Result<()> {
 
     let options = eframe::NativeOptions {
         viewport,
+        vsync: false,
         ..Default::default()
     };
 

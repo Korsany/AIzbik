@@ -1075,39 +1075,40 @@ impl eframe::App for AIzbikApp {
         let dt = (now - self.last_frame).as_secs_f32().clamp(0.0, 0.1);
         self.last_frame = now;
 
+        let is_visible = ctx.input(|i| i.focused && !i.viewport().minimized.unwrap_or(false));
         let target_pal = palette_for(
             self.cfg.skin,
             self.cover_stats,
             self.cfg.yandex_theme,
             self.cfg.dynamic_bg,
         );
-        let lerp_t = (dt * 7.0).clamp(0.0, 1.0);
-        let pal_differs = self.cur_pal.bg != target_pal.bg
-            || self.cur_pal.accent != target_pal.accent
-            || self.cur_pal.surface != target_pal.surface
-            || self.cur_pal.text != target_pal.text;
-        self.cur_pal = SkinPalette::lerp(&self.cur_pal, &target_pal, lerp_t);
-        if pal_differs {
-            ctx.request_repaint();
-        }
+        let pal_differs = if is_visible {
+            let lerp_t = (dt * 7.0).clamp(0.0, 1.0);
+            self.cur_pal = SkinPalette::lerp(&self.cur_pal, &target_pal, lerp_t);
+            self.cur_pal.bg != target_pal.bg
+                || self.cur_pal.accent != target_pal.accent
+                || self.cur_pal.surface != target_pal.surface
+                || self.cur_pal.text != target_pal.text
+        } else {
+            self.cur_pal = target_pal;
+            false
+        };
         let pal = self.cur_pal;
         self.apply_theme_visuals(ctx, &pal);
 
         // Wayland/Hyprland background-safe repaint cadence:
-        // Never spam 30fps eglSwapBuffers when minimized/unfocused (prevents "Wait/Force Quit" dialog!)
-        let is_visible = ctx.input(|i| i.focused && !i.viewport().minimized.unwrap_or(false));
+        // Combined with vsync: false in main.rs, avoids eglSwapBuffers blocking on occluded surfaces.
         let playing = self.audio.is_playing();
-        let active_anim = pal_differs
-            || playing
+        let bg_active = playing
             || self.sc_searching
             || self.sc_loading_id.is_some()
-            || self.lyrics_loading
-            || self.sc_debounce.is_some();
+            || self.lyrics_loading;
+        let active_anim = pal_differs || bg_active || self.sc_debounce.is_some();
 
         if is_visible && active_anim {
             ctx.request_repaint_after(Duration::from_millis(28));
-        } else if active_anim {
-            ctx.request_repaint_after(Duration::from_millis(600));
+        } else if bg_active {
+            ctx.request_repaint_after(Duration::from_secs(1));
         }
 
         // Dynamic debounced SoundCloud search (480ms after typing stops, min 2 chars)
