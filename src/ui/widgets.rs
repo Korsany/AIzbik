@@ -938,3 +938,39 @@ pub fn volume_slider(ui: &mut Ui, width: f32, value: f32, pal: &SkinPalette) -> 
         None
     }
 }
+
+/// Paints single-line text guaranteed to fit inside `max_width` pixels, truncating with `…` if needed.
+pub fn paint_text_ellipsis(
+    painter: &Painter,
+    pos: Pos2,
+    align: Align2,
+    text: &str,
+    font: FontId,
+    color: Color32,
+    max_width: f32,
+) {
+    let max_w = max_width.max(24.0);
+    let full = painter.layout_no_wrap(text.to_string(), font.clone(), color);
+    if full.size().x <= max_w {
+        painter.text(pos, align, text, font, color);
+        return;
+    }
+    let indices: Vec<usize> = text.char_indices().map(|(i, _)| i).collect();
+    let mut lo = 0usize;
+    let mut hi = indices.len();
+    let mut best = String::from("…");
+    while lo < hi {
+        let mid = (lo + hi + 1) / 2;
+        let end_byte = indices.get(mid).copied().unwrap_or(text.len());
+        let mut cand = text[..end_byte].trim_end().to_string();
+        cand.push('…');
+        let g = painter.layout_no_wrap(cand.clone(), font.clone(), color);
+        if g.size().x <= max_w {
+            best = cand;
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    painter.text(pos, align, best, font, color);
+}

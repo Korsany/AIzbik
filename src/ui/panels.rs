@@ -307,6 +307,7 @@ fn styled_text_input(
             .max_rect(inner_rect)
             .layout(Layout::left_to_right(Align::Center)),
     );
+    #[allow(unused_mut)]
     let mut out = egui::TextEdit::singleline(text)
         .frame(false)
         .hint_text(RichText::new(hint).color(pal.text_2).font(font_reg(13.0)))
@@ -323,8 +324,6 @@ fn styled_text_input(
             .set_char_range(Some(egui::text::CCursorRange::one(end)));
         out.state.store(ui.ctx(), resp.id);
     }
-    #[cfg(not(target_os = "android"))]
-    let _ = &mut out;
     if focus {
         resp.request_focus();
     }
@@ -1240,19 +1239,25 @@ fn render_lyrics_fullscreen(
         let cov_rect = egui::Rect::from_min_size(pos2(header_rect.left(), header_rect.top() + 2.0), vec2(42.0, 42.0));
         let mut cov_ui = ui.new_child(egui::UiBuilder::new().max_rect(cov_rect));
         draw_cover(&mut cov_ui, 42.0, 8, st.cover, pal, 0.0, None);
-        ui.painter().text(
-            pos2(cov_rect.right() + 12.0, cov_rect.center().y - 9.0),
+        let txt_x = cov_rect.right() + 12.0;
+        let txt_w = (header_rect.right() - txt_x - 6.0).max(60.0);
+        crate::ui::widgets::paint_text_ellipsis(
+            ui.painter(),
+            pos2(txt_x, cov_rect.center().y - 9.0),
             Align2::LEFT_CENTER,
-            truncate_str(title, 30),
+            title,
             font_bold(15.0),
             pal.text,
+            txt_w,
         );
-        ui.painter().text(
-            pos2(cov_rect.right() + 12.0, cov_rect.center().y + 10.0),
+        crate::ui::widgets::paint_text_ellipsis(
+            ui.painter(),
+            pos2(txt_x, cov_rect.center().y + 10.0),
             Align2::LEFT_CENTER,
-            truncate_str(artist, 34),
+            artist,
             font_reg(12.5),
             pal.text_2,
+            txt_w,
         );
 
         let lyrics_rect = egui::Rect::from_min_max(

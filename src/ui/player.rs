@@ -224,20 +224,24 @@ fn render_spotify(ui: &mut Ui, pal: &SkinPalette, st: &PlayerViewState<'_>) -> P
     // Title + Artist + plus_circle / check_circle (exact Spotify signature!)
     let rc_y = frame.bottom() - 224.0;
     let (title, artist) = track_texts(st);
-    let text_right = cl + cw - 68.0;
-    ui.painter().text(
+    let text_max_w = (cl + cw - 68.0) - (cl + 24.0);
+    crate::ui::widgets::paint_text_ellipsis(
+        ui.painter(),
         pos2(cl + 24.0, rc_y - 10.0),
         Align2::LEFT_CENTER,
-        truncate_str(title, ((text_right - (cl + 24.0)) / 9.5).max(12.0) as usize),
+        title,
         font_bold(20.0),
         pal.text,
+        text_max_w,
     );
-    ui.painter().text(
+    crate::ui::widgets::paint_text_ellipsis(
+        ui.painter(),
         pos2(cl + 24.0, rc_y + 13.0),
         Align2::LEFT_CENTER,
-        truncate_str(artist, ((text_right - (cl + 24.0)) / 7.5).max(16.0) as usize),
+        artist,
         font_reg(14.5),
         pal.text_2,
+        text_max_w,
     );
 
     let mut lk_ui = ui.new_child(
@@ -515,20 +519,24 @@ fn render_yandex(ui: &mut Ui, pal: &SkinPalette, st: &PlayerViewState<'_>) -> Pl
 
     let (title, artist) = track_texts(st);
     let tx = cl + 90.0;
-    let right_limit = cl + cw - 68.0;
-    ui.painter().text(
+    let max_w = (cl + cw - 68.0) - tx;
+    crate::ui::widgets::paint_text_ellipsis(
+        ui.painter(),
         pos2(tx, row_y - 9.0),
         Align2::LEFT_CENTER,
-        truncate_str(title, ((right_limit - tx) / 9.2).max(10.0) as usize),
+        title,
         font_bold(18.5),
         pal.text,
+        max_w,
     );
-    ui.painter().text(
+    crate::ui::widgets::paint_text_ellipsis(
+        ui.painter(),
         pos2(tx, row_y + 11.0),
         Align2::LEFT_CENTER,
-        truncate_str(artist, ((right_limit - tx) / 7.5).max(12.0) as usize),
+        artist,
         font_reg(14.0),
         pal.text_2,
+        max_w,
     );
 
     let mut mr_ui = ui.new_child(
