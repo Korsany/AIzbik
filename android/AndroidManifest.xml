@@ -22,6 +22,7 @@
         android:label="AIzbik"
         android:icon="@mipmap/ic_launcher"
         android:allowBackup="true"
+        android:extractNativeLibs="true"
         android:usesCleartextTraffic="true">
 
         <activity
