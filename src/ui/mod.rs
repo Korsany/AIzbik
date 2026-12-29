@@ -932,6 +932,9 @@ impl AIzbikApp {
         if a.toggle_play {
             self.toggle_play();
         }
+        if a.prev {
+            self.play_prev();
+        }
         if a.next {
             self.play_next(false);
         }

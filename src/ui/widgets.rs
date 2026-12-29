@@ -213,7 +213,22 @@ pub fn draw_icon(painter: &Painter, center: Pos2, size: f32, kind: IconKind, col
         IconKind::Muted => draw_lucide(painter, center, size, '\u{E1AC}', color),
         IconKind::Queue | IconKind::QueueList => draw_lucide(painter, center, size, '\u{E2E2}', color),
         IconKind::Lyrics | IconKind::LyricsY | IconKind::Comment => {
-            draw_lucide(painter, center, size, '\u{E575}', color) // message-square-text
+            // Crisp straight "T" + 3 text lines (Lucide-matched stroke weight, no curved T)
+            let sw = (2.0 * sc).clamp(1.4, 2.6);
+            let r = sw * 0.5;
+            let st = Stroke::new(sw, color);
+            let seg = |a: Pos2, b: Pos2| {
+                painter.line_segment([a, b], st);
+                painter.circle_filled(a, r, color);
+                painter.circle_filled(b, r, color);
+            };
+            // Straight T (top-left)
+            seg(pt(3.4, 5.4), pt(11.6, 5.4));
+            seg(pt(7.5, 5.4), pt(7.5, 14.6));
+            // 2 short lines right of T + 1 full bottom line
+            seg(pt(13.6, 9.6), pt(20.6, 9.6));
+            seg(pt(13.6, 14.2), pt(20.6, 14.2));
+            seg(pt(4.0, 18.8), pt(20.6, 18.8));
         }
         IconKind::Sliders => draw_lucide(painter, center, size, '\u{E29A}', color),
         IconKind::Playlist | IconKind::ListBullets => {

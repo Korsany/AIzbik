@@ -6,11 +6,11 @@ use crate::soundcloud::ScTrack;
 use crate::theme::{SkinPalette, mix, with_alpha};
 use crate::ui::widgets::{
     IconKind, draw_cover, draw_icon, eq_fader, font_bold, font_med, font_mono, font_reg,
-    icon_button, pill_button, styled_slider, toggle_row, toggle_row_desc,
+    icon_button, pill_button, play_circle_button, styled_slider, toggle_row, toggle_row_desc,
 };
 use egui::{
-    Align, Align2, CornerRadius, Layout, RichText, ScrollArea, Sense, Stroke, StrokeKind,
-    TextureHandle, Ui, pos2, vec2,
+    Align, Align2, Color32, CornerRadius, Layout, Mesh, RichText, ScrollArea, Sense, Shape, Stroke,
+    StrokeKind, TextFormat, TextureHandle, Ui, epaint::Vertex, pos2, text::LayoutJob, vec2,
 };
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -56,6 +56,7 @@ pub struct PanelState<'a> {
 pub struct PanelActions {
     pub back_to_player: bool,
     pub toggle_play: bool,
+    pub prev: bool,
     pub next: bool,
     pub play_track: Option<PathBuf>,
     pub sc_search: Option<String>,
@@ -85,6 +86,10 @@ pub struct PanelActions {
 
 pub fn render_subview(ui: &mut Ui, pal: &SkinPalette, st: &mut PanelState<'_>) -> PanelActions {
     let mut act = PanelActions::default();
+    if st.view == AppView::Lyrics {
+        render_lyrics_fullscreen(ui, pal, st, &mut act);
+        return act;
+    }
     let full = ui.max_rect();
     let col_w = (full.width() - 32.0).clamp(280.0, 620.0);
     let col_left = full.center().x - col_w * 0.5;
@@ -141,11 +146,10 @@ pub fn render_subview(ui: &mut Ui, pal: &SkinPalette, st: &mut PanelState<'_>) -
     );
     b_ui.set_clip_rect(body_rect);
     match st.view {
-        AppView::Player => {}
+        AppView::Player | AppView::Lyrics => {}
         AppView::Search => render_search(&mut b_ui, pal, st, &mut act),
         AppView::Queue => render_queue(&mut b_ui, pal, st, &mut act),
         AppView::Playlists => render_playlists(&mut b_ui, pal, st, &mut act),
-        AppView::Lyrics => render_lyrics(&mut b_ui, pal, st, &mut act),
         AppView::Settings => render_settings(&mut b_ui, pal, st, &mut act),
     }
 
@@ -1063,13 +1067,262 @@ fn render_playlists(
         });
 }
 
-fn render_lyrics(ui: &mut Ui, pal: &SkinPalette, st: &PanelState<'_>, act: &mut PanelActions) {
+fn paint_vertical_fade(painter: &egui::Painter, rect: egui::Rect, top: Color32, bottom: Color32) {
+    let mut mesh = Mesh::default();
+    mesh.vertices.push(Vertex { pos: rect.left_top(), uv: pos2(0.0, 0.0), color: top });
+    mesh.vertices.push(Vertex { pos: rect.right_top(), uv: pos2(0.0, 0.0), color: top });
+    mesh.vertices.push(Vertex { pos: rect.right_bottom(), uv: pos2(0.0, 0.0), color: bottom });
+    mesh.vertices.push(Vertex { pos: rect.left_bottom(), uv: pos2(0.0, 0.0), color: bottom });
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(0, 2, 3);
+    painter.add(Shape::mesh(mesh));
+}
+
+fn render_lyrics_fullscreen(
+    ui: &mut Ui,
+    pal: &SkinPalette,
+    st: &PanelState<'_>,
+    act: &mut PanelActions,
+) {
+    let full = ui.max_rect();
+    let wide = full.width() >= 700.0;
+
+    // Close / collapse button in top-right (Yandex Music style circular pill)
+    let close_center = pos2(full.right() - 32.0, full.top() + 30.0);
+    let close_rect = egui::Rect::from_center_size(close_center, vec2(38.0, 38.0));
+    ui.painter()
+        .circle_filled(close_center, 18.0, mix(pal.bg, pal.text, 0.09));
+    let mut cl_ui = ui.new_child(egui::UiBuilder::new().max_rect(close_rect));
+    if icon_button(
+        &mut cl_ui,
+        IconKind::ChevronDown,
+        36.0,
+        18.0,
+        pal.icon,
+        pal.pill_on,
+        "Закрыть текст (Esc)",
+    )
+    .clicked()
+    {
+        act.back_to_player = true;
+    }
+
+    let dur = if st.duration_sec > 0.0 {
+        st.duration_sec
+    } else {
+        st.current_track.map(|t| t.duration_sec as f64).unwrap_or(0.0)
+    };
+    let prog = if dur > 0.0 {
+        (st.position_sec / dur).clamp(0.0, 1.0) as f32
+    } else {
+        0.0
+    };
+    let title = st
+        .current_track
+        .map(|t| t.display_title())
+        .unwrap_or("Ничего не играет");
+    let artist = st
+        .current_track
+        .map(|t| t.display_artist())
+        .unwrap_or("");
+
+    if wide {
+        // Two-column Yandex Music style: Cover + info + mini-transport on the left, karaoke lyrics on the right
+        let left_w = (full.width() * 0.40).clamp(260.0, 420.0);
+        let left_rect = egui::Rect::from_min_max(
+            pos2(full.left() + 28.0, full.top() + 24.0),
+            pos2(full.left() + left_w, full.bottom() - 24.0),
+        );
+        let right_rect = egui::Rect::from_min_max(
+            pos2(left_rect.right() + 20.0, full.top() + 28.0),
+            pos2(full.right() - 56.0, full.bottom() - 28.0),
+        );
+
+        let cover_sz = (left_rect.width() - 36.0)
+            .min(left_rect.height() - 170.0)
+            .clamp(160.0, 310.0);
+        let block_h = cover_sz + 132.0;
+        let block_top = (left_rect.center().y - block_h * 0.5).max(left_rect.top() + 12.0);
+        let cx = left_rect.center().x;
+
+        // Cover art
+        let cover_rect = egui::Rect::from_min_size(
+            pos2(cx - cover_sz * 0.5, block_top),
+            vec2(cover_sz, cover_sz),
+        );
+        let mut cov_ui = ui.new_child(egui::UiBuilder::new().max_rect(cover_rect));
+        draw_cover(&mut cov_ui, cover_sz, 16, st.cover, pal, 0.0, None);
+
+        // Track title & artist centered under cover
+        let title_y = cover_rect.bottom() + 22.0;
+        ui.painter().text(
+            pos2(cx, title_y),
+            Align2::CENTER_CENTER,
+            truncate_str(title, 34),
+            font_bold(15.5),
+            pal.text,
+        );
+        ui.painter().text(
+            pos2(cx, title_y + 20.0),
+            Align2::CENTER_CENTER,
+            truncate_str(artist, 38),
+            font_reg(12.5),
+            pal.text_2,
+        );
+
+        // Slim interactive progress bar
+        let bar_y = title_y + 44.0;
+        let bar_rect = egui::Rect::from_center_size(pos2(cx, bar_y), vec2(cover_sz, 16.0));
+        let bar_resp = ui.interact(bar_rect, ui.id().with("lyr_seek_wide"), Sense::click_and_drag());
+        if bar_resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        if (bar_resp.clicked() || bar_resp.dragged()) && dur > 0.0 {
+            if let Some(pos) = bar_resp.interact_pointer_pos() {
+                let f = ((pos.x - bar_rect.left()) / bar_rect.width().max(1.0)).clamp(0.0, 1.0);
+                act.seek_sec = Some(f as f64 * dur);
+            }
+        }
+        let track_r = egui::Rect::from_center_size(pos2(cx, bar_y), vec2(cover_sz, 3.5));
+        ui.painter()
+            .rect_filled(track_r, CornerRadius::same(2), mix(pal.bg, pal.text, 0.16));
+        let fill_w = (cover_sz * prog).max(0.0);
+        if fill_w > 0.5 {
+            ui.painter().rect_filled(
+                egui::Rect::from_min_size(track_r.min, vec2(fill_w, 3.5)),
+                CornerRadius::same(2),
+                pal.text,
+            );
+        }
+
+        // Compact Prev / Play / Next row
+        let ctrl_y = bar_y + 34.0;
+        let mut pr_ui = ui.new_child(
+            egui::UiBuilder::new().max_rect(egui::Rect::from_center_size(pos2(cx - 56.0, ctrl_y), vec2(40.0, 40.0))),
+        );
+        if icon_button(&mut pr_ui, IconKind::Prev, 36.0, 20.0, pal.icon, pal.pill_on, "Предыдущий").clicked() {
+            act.prev = true;
+        }
+        let mut pl_ui = ui.new_child(
+            egui::UiBuilder::new().max_rect(egui::Rect::from_center_size(pos2(cx, ctrl_y), vec2(48.0, 48.0))),
+        );
+        if play_circle_button(&mut pl_ui, st.playing, 44.0, pal.play_bg, pal.play_icon)
+            .on_hover_text("Пауза / Воспр.")
+            .clicked()
+        {
+            act.toggle_play = true;
+        }
+        let mut nx_ui = ui.new_child(
+            egui::UiBuilder::new().max_rect(egui::Rect::from_center_size(pos2(cx + 56.0, ctrl_y), vec2(40.0, 40.0))),
+        );
+        if icon_button(&mut nx_ui, IconKind::Next, 36.0, 20.0, pal.icon, pal.pill_on, "Следующий").clicked() {
+            act.next = true;
+        }
+
+        render_karaoke_lyrics(ui, right_rect, pal, st, act, true);
+    } else {
+        // Compact narrow layout: header with small cover + title, karaoke lyrics center, mini transport bottom
+        let header_rect = egui::Rect::from_min_max(
+            pos2(full.left() + 20.0, full.top() + 14.0),
+            pos2(full.right() - 62.0, full.top() + 62.0),
+        );
+        let cov_rect = egui::Rect::from_min_size(pos2(header_rect.left(), header_rect.top() + 2.0), vec2(42.0, 42.0));
+        let mut cov_ui = ui.new_child(egui::UiBuilder::new().max_rect(cov_rect));
+        draw_cover(&mut cov_ui, 42.0, 8, st.cover, pal, 0.0, None);
+        ui.painter().text(
+            pos2(cov_rect.right() + 12.0, cov_rect.center().y - 9.0),
+            Align2::LEFT_CENTER,
+            truncate_str(title, 30),
+            font_bold(15.0),
+            pal.text,
+        );
+        ui.painter().text(
+            pos2(cov_rect.right() + 12.0, cov_rect.center().y + 10.0),
+            Align2::LEFT_CENTER,
+            truncate_str(artist, 34),
+            font_reg(12.5),
+            pal.text_2,
+        );
+
+        let lyrics_rect = egui::Rect::from_min_max(
+            pos2(full.left() + 22.0, header_rect.bottom() + 8.0),
+            pos2(full.right() - 22.0, full.bottom() - 96.0),
+        );
+        render_karaoke_lyrics(ui, lyrics_rect, pal, st, act, false);
+
+        // Bottom slim seekbar + transport
+        let bw = (full.width() - 48.0).max(160.0);
+        let bar_y = full.bottom() - 78.0;
+        let bar_rect = egui::Rect::from_center_size(pos2(full.center().x, bar_y), vec2(bw, 16.0));
+        let bar_resp = ui.interact(bar_rect, ui.id().with("lyr_seek_narrow"), Sense::click_and_drag());
+        if bar_resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        if (bar_resp.clicked() || bar_resp.dragged()) && dur > 0.0 {
+            if let Some(pos) = bar_resp.interact_pointer_pos() {
+                let f = ((pos.x - bar_rect.left()) / bar_rect.width().max(1.0)).clamp(0.0, 1.0);
+                act.seek_sec = Some(f as f64 * dur);
+            }
+        }
+        let track_r = egui::Rect::from_center_size(pos2(full.center().x, bar_y), vec2(bw, 3.5));
+        ui.painter()
+            .rect_filled(track_r, CornerRadius::same(2), mix(pal.bg, pal.text, 0.16));
+        let fill_w = (bw * prog).max(0.0);
+        if fill_w > 0.5 {
+            ui.painter().rect_filled(
+                egui::Rect::from_min_size(track_r.min, vec2(fill_w, 3.5)),
+                CornerRadius::same(2),
+                pal.text,
+            );
+        }
+
+        let ctrl_y = full.bottom() - 36.0;
+        let cx = full.center().x;
+        let mut pr_ui = ui.new_child(
+            egui::UiBuilder::new().max_rect(egui::Rect::from_center_size(pos2(cx - 60.0, ctrl_y), vec2(40.0, 40.0))),
+        );
+        if icon_button(&mut pr_ui, IconKind::Prev, 38.0, 22.0, pal.icon, pal.pill_on, "Предыдущий").clicked() {
+            act.prev = true;
+        }
+        let mut pl_ui = ui.new_child(
+            egui::UiBuilder::new().max_rect(egui::Rect::from_center_size(pos2(cx, ctrl_y), vec2(50.0, 50.0))),
+        );
+        if play_circle_button(&mut pl_ui, st.playing, 46.0, pal.play_bg, pal.play_icon)
+            .on_hover_text("Пауза / Воспр.")
+            .clicked()
+        {
+            act.toggle_play = true;
+        }
+        let mut nx_ui = ui.new_child(
+            egui::UiBuilder::new().max_rect(egui::Rect::from_center_size(pos2(cx + 60.0, ctrl_y), vec2(40.0, 40.0))),
+        );
+        if icon_button(&mut nx_ui, IconKind::Next, 38.0, 22.0, pal.icon, pal.pill_on, "Следующий").clicked() {
+            act.next = true;
+        }
+    }
+}
+
+fn render_karaoke_lyrics(
+    ui: &mut Ui,
+    rect: egui::Rect,
+    pal: &SkinPalette,
+    st: &PanelState<'_>,
+    act: &mut PanelActions,
+    centered: bool,
+) {
+    let mut l_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(rect)
+            .layout(Layout::top_down(if centered { Align::Center } else { Align::Min })),
+    );
+    l_ui.set_clip_rect(rect);
+
     if st.lyrics_loading {
-        ui.vertical_centered(|ui| {
-            ui.add_space(84.0);
+        l_ui.vertical_centered(|ui| {
+            ui.add_space(rect.height() * 0.38);
             ui.label(
                 RichText::new("Ищу текст песни...")
-                    .font(font_med(15.5))
+                    .font(font_med(17.0))
                     .color(pal.text_2),
             );
         });
@@ -1077,59 +1330,116 @@ fn render_lyrics(ui: &mut Ui, pal: &SkinPalette, st: &PanelState<'_>, act: &mut 
     }
 
     if st.lyrics.is_empty() {
-        ui.vertical_centered(|ui| {
-            ui.add_space(80.0);
-            ui.label(RichText::new("Текст не найден").font(font_bold(17.0)).color(pal.text));
+        l_ui.vertical_centered(|ui| {
+            ui.add_space(rect.height() * 0.35);
+            ui.label(
+                RichText::new("Текст не найден")
+                    .font(font_bold(20.0))
+                    .color(pal.text),
+            );
             ui.add_space(8.0);
             ui.label(
                 RichText::new(
                     "Автопоиск по LRCLIB ничего не нашёл.\nМожно положить .lrc или .txt рядом с треком.",
                 )
-                .font(font_reg(13.0))
+                .font(font_reg(13.5))
                 .color(pal.text_2),
             );
         });
         return;
     }
 
+    let pos_ms = st.position_sec.max(0.0) * 1000.0;
     let active_idx = if st.lyrics.synced {
-        st.lyrics
-            .index_at((st.position_sec.max(0.0) * 1000.0) as u64)
+        st.lyrics.index_at(pos_ms as u64)
     } else {
         None
     };
 
+    let active_size = if centered { 27.0 } else { 22.0 };
+    let idle_size = if centered { 23.0 } else { 19.5 };
+    let dim_col = mix(pal.bg, pal.text, 0.30);
+    let hover_col = mix(pal.bg, pal.text, 0.62);
+    let v_pad = (rect.height() * 0.28).max(48.0);
+
     ScrollArea::vertical()
-        .id_salt("lyrics_scroll")
+        .id_salt("lyrics_karaoke_scroll")
         .auto_shrink([false, false])
-        .show(ui, |ui| {
-            ui.add_space(24.0);
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+        .show(&mut l_ui, |ui| {
+            ui.set_width(rect.width());
+            ui.add_space(v_pad);
+
             if st.lyrics.synced {
                 for (i, line) in st.lyrics.lines.iter().enumerate() {
                     let is_active = active_idx == Some(i);
-                    let is_past = active_idx.map(|a| i < a).unwrap_or(false);
                     let text = if line.text.is_empty() {
                         "···"
                     } else {
                         &line.text
                     };
-                    let color = if is_active {
-                        pal.text
-                    } else if is_past {
-                        with_alpha(pal.text, 0.36)
+
+                    let resp = if is_active {
+                        // Smooth character/word progressive glow (dim -> bright white)
+                        let next_ms = st.lyrics.lines.get(i + 1).map(|l| l.time_ms);
+                        let chars: Vec<char> = text.chars().collect();
+                        let total = chars.len().max(1) as f64;
+                        let est_ms = (total * 95.0).clamp(1800.0, 9000.0);
+                        let span_ms = match next_ms {
+                            Some(n) if n > line.time_ms => {
+                                ((n - line.time_ms) as f64).min(est_ms * 1.35).max(700.0)
+                            }
+                            _ => est_ms,
+                        };
+                        let progress = ((pos_ms - line.time_ms as f64) / span_ms).clamp(0.0, 1.0) as f32;
+                        let edge = 0.14_f32;
+                        let font = font_bold(active_size);
+
+                        let mut job = LayoutJob::default();
+                        job.wrap.max_width = rect.width() - 8.0;
+                        if centered {
+                            job.halign = Align::Center;
+                        }
+                        let mut buf = [0u8; 4];
+                        for (ci, ch) in chars.iter().enumerate() {
+                            let frac = ci as f32 / total as f32;
+                            let lit = ((progress * (1.0 + edge) - frac) / edge).clamp(0.0, 1.0);
+                            let col = mix(dim_col, pal.text, lit);
+                            let s = ch.encode_utf8(&mut buf);
+                            job.append(
+                                s,
+                                0.0,
+                                TextFormat {
+                                    font_id: font.clone(),
+                                    color: col,
+                                    ..Default::default()
+                                },
+                            );
+                        }
+                        ui.add(egui::Label::new(job).wrap().sense(Sense::click()))
                     } else {
-                        with_alpha(pal.text, 0.56)
+                        let id = ui.id().with(("lyr_line", i));
+                        let was_hov = ui.ctx().data(|d| d.get_temp::<bool>(id).unwrap_or(false));
+                        let col = if was_hov { hover_col } else { dim_col };
+                        let mut job = LayoutJob::default();
+                        job.wrap.max_width = rect.width() - 8.0;
+                        if centered {
+                            job.halign = Align::Center;
+                        }
+                        job.append(
+                            text,
+                            0.0,
+                            TextFormat {
+                                font_id: font_bold(idle_size),
+                                color: col,
+                                ..Default::default()
+                            },
+                        );
+                        let r = ui.add(egui::Label::new(job).wrap().sense(Sense::click()));
+                        ui.ctx().data_mut(|d| d.insert_temp(id, r.hovered()));
+                        r
                     };
-                    let font = if is_active {
-                        font_bold(22.0)
-                    } else {
-                        font_med(16.0)
-                    };
-                    let resp = ui.add(
-                        egui::Label::new(RichText::new(text).font(font).color(color))
-                            .wrap()
-                            .sense(Sense::click()),
-                    );
+
                     if resp.hovered() {
                         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                     }
@@ -1139,20 +1449,35 @@ fn render_lyrics(ui: &mut Ui, pal: &SkinPalette, st: &PanelState<'_>, act: &mut 
                     if is_active && st.lyrics_auto_scroll {
                         resp.scroll_to_me(Some(Align::Center));
                     }
-                    ui.add_space(14.0);
+                    ui.add_space(if centered { 20.0 } else { 16.0 });
                 }
             } else {
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(&st.lyrics.plain)
-                            .font(font_reg(15.0))
-                            .color(pal.text),
-                    )
-                    .wrap(),
+                let mut job = LayoutJob::default();
+                job.wrap.max_width = rect.width() - 8.0;
+                if centered {
+                    job.halign = Align::Center;
+                }
+                job.append(
+                    &st.lyrics.plain,
+                    0.0,
+                    TextFormat {
+                        font_id: font_med(18.0),
+                        color: pal.text,
+                        ..Default::default()
+                    },
                 );
+                ui.add(egui::Label::new(job).wrap());
             }
-            ui.add_space(40.0);
+
+            ui.add_space(v_pad);
         });
+
+    // Soft top & bottom fade masks so lyrics dissolve smoothly at the edges
+    let fade_h = 64.0_f32.min(rect.height() * 0.22);
+    let top_fade = egui::Rect::from_min_max(rect.min, pos2(rect.right(), rect.top() + fade_h));
+    let bot_fade = egui::Rect::from_min_max(pos2(rect.left(), rect.bottom() - fade_h), rect.max);
+    paint_vertical_fade(ui.painter(), top_fade, pal.bg_top, with_alpha(pal.bg_top, 0.0));
+    paint_vertical_fade(ui.painter(), bot_fade, with_alpha(pal.bg_bottom, 0.0), pal.bg_bottom);
 }
 
 fn render_settings(
