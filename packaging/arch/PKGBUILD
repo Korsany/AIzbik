@@ -1,0 +1,23 @@
+pkgname=aizbik
+pkgver=1.0.0
+pkgrel=1
+pkgdesc="Minimalist, fast desktop music player with SoundCloud streaming and live karaoke lyrics"
+arch=('x86_64')
+url="https://github.com/Korsany/AIzbik"
+license=('MIT')
+depends=('alsa-lib' 'dbus' 'libxkbcommon' 'wayland' 'mesa')
+makedepends=('cargo')
+source=("${pkgname}-${pkgver}.tar.gz::${url}/archive/refs/tags/v${pkgver}.tar.gz")
+sha256sums=('SKIP')
+
+build() {
+    cd "AIzbik-${pkgver}"
+    cargo build --release --locked
+}
+
+package() {
+    cd "AIzbik-${pkgver}"
+    install -Dm755 "target/release/aizbik" "${pkgdir}/usr/bin/aizbik"
+    install -Dm644 "packaging/linux/aizbik.desktop" "${pkgdir}/usr/share/applications/aizbik.desktop"
+    install -Dm644 "assets/icon.png" "${pkgdir}/usr/share/icons/hicolor/256x256/apps/aizbik.png"
+}

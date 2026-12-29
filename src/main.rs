@@ -8,6 +8,7 @@ mod model;
 mod soundcloud;
 mod theme;
 mod ui;
+mod updater;
 
 use egui::{FontData, FontDefinitions, FontFamily, IconData, ViewportBuilder};
 use std::sync::Arc;
@@ -156,6 +157,7 @@ fn configure_fonts(ctx: &egui::Context) {
 }
 
 fn main() -> eframe::Result<()> {
+    updater::cleanup_old_exe();
     let mut viewport = ViewportBuilder::default()
         .with_title("AIzbik")
         .with_app_id("aizbik")

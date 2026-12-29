@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=AIzbik
+GenericName=Music Player
+Comment=Minimalist desktop music player with SoundCloud streaming and karaoke lyrics
+Exec=aizbik %F
+Icon=aizbik
+Terminal=false
+Categories=AudioVideo;Audio;Player;
+MimeType=audio/mpeg;audio/flac;audio/ogg;audio/wav;audio/x-wav;audio/mp4;audio/aac;audio/opus;
+StartupWMClass=aizbik
+Keywords=music;audio;player;soundcloud;lyrics;

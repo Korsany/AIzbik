@@ -1,8 +1,8 @@
 [package]
 name = "aizbik"
-version = "0.1.0"
+version = "1.0.0"
 edition = "2024"
-description = "Minimalist, fast desktop music player with Alisound skins"
+description = "Minimalist, fast desktop music player with SoundCloud streaming and live karaoke lyrics"
 license = "MIT"
 repository = "https://github.com/Korsany/AIzbik"
 
@@ -46,6 +46,9 @@ souvlaki = { version = "0.8", default-features = false, features = ["use_dbus"] 
 
 [target.'cfg(not(target_os = "linux"))'.dependencies]
 souvlaki = { version = "0.8", default-features = false }
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
 
 [profile.release]
 opt-level = 3

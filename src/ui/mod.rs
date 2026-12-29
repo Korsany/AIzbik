@@ -52,6 +52,11 @@ enum BgResult {
         id: u64,
         result: Result<Track, String>,
     },
+    UpdateChecked {
+        silent: bool,
+        result: Result<Option<crate::updater::UpdateInfo>, String>,
+    },
+    UpdateInstalled(Result<(), String>),
 }
 
 pub struct AIzbikApp {
@@ -100,6 +105,12 @@ pub struct AIzbikApp {
     new_playlist_name: String,
     selected_playlist: Option<usize>,
     last_lyric_idx: Option<usize>,
+
+    update_available: Option<crate::updater::UpdateInfo>,
+    update_checking: bool,
+    update_installing: bool,
+    update_status: Option<String>,
+    update_dismissed: bool,
 
     toast: Option<(String, Instant)>,
     last_save: Instant,
@@ -171,6 +182,11 @@ impl AIzbikApp {
             new_playlist_name: String::new(),
             selected_playlist: None,
             last_lyric_idx: None,
+            update_available: None,
+            update_checking: false,
+            update_installing: false,
+            update_status: None,
+            update_dismissed: false,
             toast,
             last_save: Instant::now(),
             config_dirty: false,
@@ -189,7 +205,41 @@ impl AIzbikApp {
             app.trigger_rescan();
         }
 
+        app.start_update_check(true);
+
         app
+    }
+
+    fn start_update_check(&mut self, silent: bool) {
+        if self.update_checking || self.update_installing {
+            return;
+        }
+        self.update_checking = true;
+        if !silent {
+            self.update_status = Some("Проверяю обновления...".to_string());
+        }
+        let tx = self.bg_tx.clone();
+        thread::spawn(move || {
+            let result = crate::updater::check_for_update();
+            let _ = tx.send(BgResult::UpdateChecked { silent, result });
+        });
+    }
+
+    fn start_update_install(&mut self) {
+        if self.update_installing {
+            return;
+        }
+        let Some(info) = self.update_available.clone() else {
+            return;
+        };
+        self.update_installing = true;
+        self.update_status = Some(format!("Скачиваю v{}...", info.version));
+        self.show_toast(format!("Скачиваю обновление v{}...", info.version));
+        let tx = self.bg_tx.clone();
+        thread::spawn(move || {
+            let result = crate::updater::download_and_install(&info);
+            let _ = tx.send(BgResult::UpdateInstalled(result));
+        });
     }
 
     fn show_toast(&mut self, msg: impl Into<String>) {
@@ -739,6 +789,43 @@ impl AIzbikApp {
                         }
                     }
                 }
+                BgResult::UpdateChecked { silent, result } => {
+                    self.update_checking = false;
+                    match result {
+                        Ok(Some(info)) => {
+                            self.update_status = Some(format!("Доступна v{}", info.version));
+                            self.update_dismissed = false;
+                            self.update_available = Some(info);
+                        }
+                        Ok(None) => {
+                            self.update_available = None;
+                            if !silent {
+                                self.update_status = Some("Установлена последняя версия".to_string());
+                                self.show_toast("Установлена последняя версия");
+                            }
+                        }
+                        Err(err) => {
+                            if !silent {
+                                self.update_status = Some(err.clone());
+                                self.show_toast(err);
+                            }
+                        }
+                    }
+                }
+                BgResult::UpdateInstalled(result) => {
+                    self.update_installing = false;
+                    match result {
+                        Ok(()) => {
+                            self.cfg.last_position_sec = self.audio.position_sec();
+                            library::save_config(&self.cfg);
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
+                        Err(err) => {
+                            self.update_status = Some(err.clone());
+                            self.show_toast(err);
+                        }
+                    }
+                }
             }
         }
 
@@ -1065,6 +1152,12 @@ impl AIzbikApp {
             let first = self.queue[0].clone();
             self.load_track(first, true);
         }
+        if a.check_update {
+            self.start_update_check(false);
+        }
+        if a.install_update {
+            self.start_update_install();
+        }
     }
 }
 
@@ -1267,6 +1360,10 @@ impl eframe::App for AIzbikApp {
                         new_playlist_name: &mut self.new_playlist_name,
                         selected_playlist: &mut self.selected_playlist,
                         lyrics_auto_scroll,
+                        update_available: self.update_available.as_ref(),
+                        update_checking: self.update_checking,
+                        update_installing: self.update_installing,
+                        update_status: self.update_status.as_deref(),
                     };
                     panel_act = Some(render_subview(ui, &pal, &mut state));
                     if self.search_query != prev_search {
@@ -1285,6 +1382,55 @@ impl eframe::App for AIzbikApp {
                     if self.only_favorites != prev_fav || self.sort_order != prev_sort {
                         self.filter_dirty = true;
                     }
+                }
+
+                // Subtle update banner when a newer GitHub Release is available
+                let mut trigger_install = false;
+                if let Some(info) = self.update_available.as_ref()
+                    && !self.update_dismissed
+                    && !self.update_installing
+                    && self.view == AppView::Player
+                {
+                    let msg = format!("Доступно обновление v{} — Обновить", info.version);
+                    let f = font_med(12.0);
+                    let g = ui.painter().layout_no_wrap(msg.clone(), f.clone(), pal.text);
+                    let pill_w = g.size().x + 48.0;
+                    let r = egui::Rect::from_center_size(
+                        pos2(outer_rect.center().x, outer_rect.top() + 56.0),
+                        vec2(pill_w, 30.0),
+                    );
+                    let click_r = egui::Rect::from_min_max(r.min, pos2(r.right() - 26.0, r.bottom()));
+                    let close_r = egui::Rect::from_min_max(pos2(r.right() - 26.0, r.top()), r.max);
+                    let resp = ui.interact(click_r, ui.id().with("upd_banner"), egui::Sense::click());
+                    let close_resp = ui.interact(close_r, ui.id().with("upd_close"), egui::Sense::click());
+                    if resp.hovered() || close_resp.hovered() {
+                        ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    ui.painter().rect_filled(r, CornerRadius::same(15), pal.surface);
+                    ui.painter().rect_stroke(r, CornerRadius::same(15), Stroke::new(1.0, pal.accent), egui::StrokeKind::Inside);
+                    ui.painter().text(
+                        pos2(click_r.center().x + 4.0, r.center().y),
+                        Align2::CENTER_CENTER,
+                        msg,
+                        f,
+                        pal.text,
+                    );
+                    ui.painter().text(
+                        close_r.center(),
+                        Align2::CENTER_CENTER,
+                        "×",
+                        font_med(14.0),
+                        pal.text_2,
+                    );
+                    if resp.clicked() {
+                        trigger_install = true;
+                    }
+                    if close_resp.clicked() {
+                        self.update_dismissed = true;
+                    }
+                }
+                if trigger_install {
+                    self.start_update_install();
                 }
 
                 // Drag-over overlay

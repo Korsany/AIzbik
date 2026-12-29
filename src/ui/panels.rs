@@ -50,6 +50,10 @@ pub struct PanelState<'a> {
     pub new_playlist_name: &'a mut String,
     pub selected_playlist: &'a mut Option<usize>,
     pub lyrics_auto_scroll: bool,
+    pub update_available: Option<&'a crate::updater::UpdateInfo>,
+    pub update_checking: bool,
+    pub update_installing: bool,
+    pub update_status: Option<&'a str>,
 }
 
 #[derive(Default)]
@@ -82,6 +86,8 @@ pub struct PanelActions {
     pub delete_playlist: Option<usize>,
     pub add_current_to_playlist: Option<usize>,
     pub remove_from_playlist: Option<(usize, usize)>,
+    pub check_update: bool,
+    pub install_update: bool,
 }
 
 pub fn render_subview(ui: &mut Ui, pal: &SkinPalette, st: &mut PanelState<'_>) -> PanelActions {
@@ -1695,6 +1701,52 @@ fn render_settings(
                     }
                     if pill_button(ui, "Обновить", false, pal).clicked() {
                         act.rescan = true;
+                    }
+                });
+            });
+
+            ui.add_space(12.0);
+
+            section_card(ui, pal, "Обновления", |ui| {
+                ui.label(
+                    RichText::new(format!("Текущая версия: v{}", crate::updater::CURRENT_VERSION))
+                        .font(font_mono(11.5))
+                        .color(pal.text_2),
+                );
+                if let Some(info) = st.update_available {
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new(format!("Доступна новая версия v{}", info.version))
+                            .font(font_med(13.0))
+                            .color(pal.accent),
+                    );
+                } else if let Some(status) = st.update_status {
+                    ui.add_space(4.0);
+                    ui.label(RichText::new(status).font(font_reg(12.0)).color(pal.text_2));
+                }
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if st.update_installing {
+                        ui.label(
+                            RichText::new("Скачиваю и устанавливаю...")
+                                .font(font_med(12.5))
+                                .color(pal.accent),
+                        );
+                    } else if let Some(info) = st.update_available {
+                        let lbl = format!("Обновить до v{}", info.version);
+                        if pill_button(ui, &lbl, true, pal).clicked() {
+                            act.install_update = true;
+                        }
+                    }
+                    if !st.update_installing {
+                        let chk_lbl = if st.update_checking {
+                            "Проверяю..."
+                        } else {
+                            "Проверить обновления"
+                        };
+                        if pill_button(ui, chk_lbl, false, pal).clicked() && !st.update_checking {
+                            act.check_update = true;
+                        }
                     }
                 });
             });
