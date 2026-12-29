@@ -315,6 +315,7 @@ pub struct AppConfig {
     pub last_track: Option<PathBuf>,
     pub last_position_sec: f64,
     pub dynamic_bg: bool,
+    pub reactive_bg: bool,
     pub waveform_enabled: bool,
     pub show_tech_badge: bool,
 }
@@ -336,6 +337,7 @@ impl Default for AppConfig {
             last_track: None,
             last_position_sec: 0.0,
             dynamic_bg: true,
+            reactive_bg: true,
             waveform_enabled: false,
             show_tech_badge: true,
         }

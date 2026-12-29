@@ -4,6 +4,7 @@ pub mod widgets;
 
 use crate::audio::{AudioCmd, AudioEngine, AudioEvent, compute_waveform};
 use crate::library;
+use crate::lyrics;
 use crate::media_keys::{MediaKeyCmd, MediaKeyService};
 use crate::model::{
     AppConfig, AppView, Playlist, RepeatMode, SkinStyle, SortOrder, Track, TrackLyrics,
@@ -12,7 +13,7 @@ use crate::soundcloud::{self, ScTrack};
 use crate::theme::{CoverStats, SkinPalette, cover_stats, palette_for, with_alpha};
 use crate::ui::panels::{PanelActions, PanelState, SearchSource, render_subview};
 use crate::ui::player::{PlayerActions, PlayerViewState, render_player};
-use crate::ui::widgets::{font_med, font_reg};
+use crate::ui::widgets::{font_med, font_reg, paint_reactive_bg};
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use egui::{
     Align2, Color32, ColorImage, CornerRadius, Stroke, TextureHandle, TextureOptions, pos2, vec2,
@@ -24,6 +25,8 @@ use std::time::{Duration, Instant};
 
 enum BgResult {
     ScanDone(Vec<Track>),
+    FolderPicked(PathBuf),
+    FilesPicked(Vec<PathBuf>),
     CoverLoaded {
         path: PathBuf,
         image: Option<ColorImage>,
@@ -73,9 +76,12 @@ pub struct AIzbikApp {
     cover_stats: Option<CoverStats>,
     waveform: Vec<f32>,
     lyrics: TrackLyrics,
+    lyrics_loading: bool,
 
     cur_pal: SkinPalette,
     last_frame: Instant,
+    bg_phase: f32,
+    smooth_level: f32,
 
     view: AppView,
     search_source: SearchSource,
@@ -87,6 +93,7 @@ pub struct AIzbikApp {
     sc_loading_id: Option<u64>,
     sc_error: Option<String>,
     sc_last_query: String,
+    sc_debounce: Option<(String, Instant)>,
     only_favorites: bool,
     sort_order: SortOrder,
     scanning: bool,
@@ -142,8 +149,11 @@ impl AIzbikApp {
             cover_stats: None,
             waveform: Vec::new(),
             lyrics: TrackLyrics::default(),
+            lyrics_loading: false,
             cur_pal: initial_pal,
             last_frame: Instant::now(),
+            bg_phase: 0.0,
+            smooth_level: 0.0,
             view: AppView::Player,
             search_source: SearchSource::SoundCloud,
             search_query: String::new(),
@@ -154,6 +164,7 @@ impl AIzbikApp {
             sc_loading_id: None,
             sc_error: None,
             sc_last_query: String::new(),
+            sc_debounce: None,
             only_favorites: false,
             sort_order: SortOrder::ArtistTitle,
             scanning: false,
@@ -255,9 +266,10 @@ impl AIzbikApp {
         if self.scanning {
             return;
         }
-        let folders = self.cfg.folders.clone();
-        if folders.is_empty() {
-            return;
+        let mut folders = self.cfg.folders.clone();
+        let default_dir = library::music_dir();
+        if !folders.contains(&default_dir) {
+            folders.push(default_dir);
         }
         self.scanning = true;
         let tx = self.bg_tx.clone();
@@ -268,26 +280,43 @@ impl AIzbikApp {
     }
 
     fn add_folder_dialog(&mut self) {
-        if let Some(folder) = rfd::FileDialog::new().pick_folder() {
-            if !self.cfg.folders.contains(&folder) {
-                self.cfg.folders.push(folder);
-                self.config_dirty = true;
+        let tx = self.bg_tx.clone();
+        thread::spawn(move || {
+            if let Some(folder) = rfd::FileDialog::new().pick_folder() {
+                let _ = tx.send(BgResult::FolderPicked(folder));
             }
-            self.trigger_rescan();
-            self.view = AppView::Search;
-        }
+        });
     }
 
     fn add_files_dialog(&mut self) {
-        if let Some(files) = rfd::FileDialog::new()
-            .add_filter(
-                "Аудио",
-                &["mp3", "flac", "ogg", "opus", "wav", "m4a", "aac", "alac"],
-            )
-            .pick_files()
-        {
-            self.ingest_paths(files, true);
+        let tx = self.bg_tx.clone();
+        thread::spawn(move || {
+            if let Some(files) = rfd::FileDialog::new()
+                .add_filter(
+                    "Аудио",
+                    &["mp3", "flac", "ogg", "opus", "wav", "m4a", "aac", "alac"],
+                )
+                .pick_files()
+            {
+                let _ = tx.send(BgResult::FilesPicked(files));
+            }
+        });
+    }
+
+    fn start_sc_search(&mut self, query: String) {
+        let q = query.trim().to_string();
+        if q.is_empty() {
+            return;
         }
+        self.sc_debounce = None;
+        self.sc_last_query = q.clone();
+        self.sc_searching = true;
+        self.sc_error = None;
+        let tx = self.bg_tx.clone();
+        thread::spawn(move || {
+            let result = soundcloud::search_tracks(&q);
+            let _ = tx.send(BgResult::ScSearchDone { query: q, result });
+        });
     }
 
     fn ingest_paths(&mut self, paths: Vec<PathBuf>, auto_play_first: bool) {
@@ -349,6 +378,7 @@ impl AIzbikApp {
         self.cover_stats = None;
         self.waveform.clear();
         self.lyrics = TrackLyrics::default();
+        self.lyrics_loading = true;
         self.last_lyric_idx = None;
 
         self.audio.send(AudioCmd::Load {
@@ -356,11 +386,12 @@ impl AIzbikApp {
             auto_play,
         });
 
-        if let Some(track) = self
+        let track_clone = self
             .current_path
             .as_ref()
             .and_then(|p| self.library.iter().find(|t| &t.path == p))
-        {
+            .cloned();
+        if let Some(ref track) = track_clone {
             self.media_keys.set_metadata(track);
         }
         self.media_keys.set_playback(auto_play, true, 0.0);
@@ -388,11 +419,20 @@ impl AIzbikApp {
             });
         });
 
+        // Background lyrics loader: local .lrc/.txt/tag first, then automatic LRCLIB online lookup!
         let tx_lyr = self.bg_tx.clone();
         let p_lyr = path.clone();
         thread::spawn(move || {
-            let lyrics = library::load_lyrics(&p_lyr);
-            let _ = tx_lyr.send(BgResult::LyricsLoaded { path: p_lyr, lyrics });
+            let mut lyr = library::load_lyrics(&p_lyr);
+            if lyr.is_empty()
+                && let Some(tr) = track_clone
+            {
+                lyr = lyrics::fetch_online_lyrics(&tr);
+            }
+            let _ = tx_lyr.send(BgResult::LyricsLoaded {
+                path: p_lyr,
+                lyrics: lyr,
+            });
         });
 
         let tx_wf = self.bg_tx.clone();
@@ -507,8 +547,10 @@ impl AIzbikApp {
     fn toggle_favorite(&mut self, path: &Path) {
         if let Some(pos) = self.cfg.favorites.iter().position(|p| p == path) {
             self.cfg.favorites.remove(pos);
+            self.show_toast("Убрано из Избранного");
         } else {
             self.cfg.favorites.push(path.to_path_buf());
+            self.show_toast("Добавлено в Избранное");
         }
         self.config_dirty = true;
         if self.only_favorites {
@@ -601,6 +643,18 @@ impl AIzbikApp {
                     thread::spawn(move || library::save_library_cache(&lib_clone));
                     self.show_toast(format!("Найдено треков: {count}"));
                 }
+                BgResult::FolderPicked(folder) => {
+                    if !self.cfg.folders.contains(&folder) {
+                        self.cfg.folders.push(folder);
+                        self.config_dirty = true;
+                    }
+                    self.trigger_rescan();
+                    self.view = AppView::Search;
+                    self.search_source = SearchSource::Local;
+                }
+                BgResult::FilesPicked(files) => {
+                    self.ingest_paths(files, true);
+                }
                 BgResult::CoverLoaded { path, image, stats } => {
                     if self.current_path.as_ref() == Some(&path) {
                         self.cover_stats = stats;
@@ -621,6 +675,7 @@ impl AIzbikApp {
                 BgResult::LyricsLoaded { path, lyrics } => {
                     if self.current_path.as_ref() == Some(&path) {
                         self.lyrics = lyrics;
+                        self.lyrics_loading = false;
                     }
                 }
                 BgResult::ScSearchDone { query, result } => {
@@ -885,14 +940,7 @@ impl AIzbikApp {
             self.view = AppView::Player;
         }
         if let Some(q) = a.sc_search {
-            self.sc_last_query = q.clone();
-            self.sc_searching = true;
-            self.sc_error = None;
-            let tx = self.bg_tx.clone();
-            thread::spawn(move || {
-                let result = soundcloud::search_tracks(&q);
-                let _ = tx.send(BgResult::ScSearchDone { query: q, result });
-            });
+            self.start_sc_search(q);
         }
         if let Some(sc) = a.sc_play {
             let id = sc.id;
@@ -902,6 +950,12 @@ impl AIzbikApp {
                 let result = soundcloud::download_and_cache(&sc);
                 let _ = tx.send(BgResult::ScTrackReady { id, result });
             });
+        }
+        if a.play_favorites && !self.cfg.favorites.is_empty() {
+            self.queue = self.cfg.favorites.clone();
+            let first = self.queue[0].clone();
+            self.load_track(first, true);
+            self.view = AppView::Player;
         }
         if let Some(idx) = a.play_from_queue
             && let Some(p) = self.queue.get(idx).cloned()
@@ -1039,8 +1093,31 @@ impl eframe::App for AIzbikApp {
         let pal = self.cur_pal;
         self.apply_theme_visuals(ctx, &pal);
 
-        if self.audio.is_playing() || self.sc_searching || self.sc_loading_id.is_some() {
-            ctx.request_repaint_after(Duration::from_millis(33));
+        // Wayland/Hyprland background-safe repaint cadence:
+        // Never spam 30fps eglSwapBuffers when minimized/unfocused (prevents "Wait/Force Quit" dialog!)
+        let is_visible = ctx.input(|i| i.focused && !i.viewport().minimized.unwrap_or(false));
+        let playing = self.audio.is_playing();
+        let active_anim = pal_differs
+            || playing
+            || self.sc_searching
+            || self.sc_loading_id.is_some()
+            || self.lyrics_loading
+            || self.sc_debounce.is_some();
+
+        if is_visible && active_anim {
+            ctx.request_repaint_after(Duration::from_millis(28));
+        } else if active_anim {
+            ctx.request_repaint_after(Duration::from_millis(600));
+        }
+
+        // Dynamic debounced SoundCloud search (480ms after typing stops, min 2 chars)
+        if let Some((pending_q, since)) = self.sc_debounce.clone()
+            && since.elapsed() >= Duration::from_millis(480)
+        {
+            self.sc_debounce = None;
+            if pending_q != self.sc_last_query && pending_q.chars().count() >= 2 {
+                self.start_sc_search(pending_q);
+            }
         }
 
         if self.config_dirty && self.last_save.elapsed() > Duration::from_secs(2) {
@@ -1055,8 +1132,13 @@ impl eframe::App for AIzbikApp {
         }
 
         let pos_sec = self.audio.position_sec();
-        let playing = self.audio.is_playing();
-        let live_level = self.audio.level();
+        let raw_level = if playing { self.audio.level() } else { 0.0 };
+        let alpha = if raw_level > self.smooth_level { 0.35 } else { 0.09 };
+        self.smooth_level += (raw_level - self.smooth_level) * alpha;
+        if playing && is_visible {
+            self.bg_phase = (self.bg_phase + dt * (0.45 + self.smooth_level * 1.45)) % 6283.18;
+        }
+        let live_level = self.smooth_level;
         let glow_color = match self.cfg.skin {
             SkinStyle::SoundCloud => Some(pal.accent),
             SkinStyle::Spotify | SkinStyle::Yandex => {
@@ -1094,6 +1176,28 @@ impl eframe::App for AIzbikApp {
                 bg_mesh.add_triangle(0, 2, 3);
                 ui.painter().add(bg_mesh);
 
+                // Shimmering cover-reactive background in rhythm with the music
+                if self.cfg.reactive_bg
+                    && self.cfg.dynamic_bg
+                    && !(self.view == AppView::Player && self.cfg.skin == SkinStyle::SoundCloud)
+                {
+                    let (c1, c2, c3) = if let Some(st) = self.cover_stats {
+                        (st.dom, st.secondary, st.avg)
+                    } else {
+                        (pal.accent, pal.card, pal.bg_top)
+                    };
+                    paint_reactive_bg(
+                        ui.painter(),
+                        outer_rect,
+                        c1,
+                        c2,
+                        c3,
+                        self.bg_phase,
+                        live_level,
+                        pal.dark,
+                    );
+                }
+
                 if self.view == AppView::Player {
                     let fav = self
                         .current_path
@@ -1118,6 +1222,7 @@ impl eframe::App for AIzbikApp {
                         waveform: &self.waveform,
                         waveform_enabled: self.cfg.waveform_enabled,
                         show_tech_badge: self.cfg.show_tech_badge,
+                        has_lyrics: !self.lyrics.is_empty(),
                         live_level,
                     };
                     player_act = Some(render_player(ui, &pal, &ps));
@@ -1143,6 +1248,7 @@ impl eframe::App for AIzbikApp {
                         position_sec: pos_sec,
                         duration_sec: self.current_duration,
                         lyrics: &self.lyrics,
+                        lyrics_loading: self.lyrics_loading,
                         search_source: &mut self.search_source,
                         search_query: &mut self.search_query,
                         focus_search: focus,
@@ -1159,10 +1265,20 @@ impl eframe::App for AIzbikApp {
                         lyrics_auto_scroll,
                     };
                     panel_act = Some(render_subview(ui, &pal, &mut state));
-                    if self.search_query != prev_search
-                        || self.only_favorites != prev_fav
-                        || self.sort_order != prev_sort
-                    {
+                    if self.search_query != prev_search {
+                        self.filter_dirty = true;
+                        if self.view == AppView::Search
+                            && self.search_source == SearchSource::SoundCloud
+                        {
+                            let trimmed = self.search_query.trim().to_string();
+                            if trimmed.chars().count() >= 2 {
+                                self.sc_debounce = Some((trimmed, Instant::now()));
+                            } else {
+                                self.sc_debounce = None;
+                            }
+                        }
+                    }
+                    if self.only_favorites != prev_fav || self.sort_order != prev_sort {
                         self.filter_dirty = true;
                     }
                 }

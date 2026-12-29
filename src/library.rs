@@ -30,6 +30,16 @@ pub fn data_dir() -> PathBuf {
     dir
 }
 
+/// User-accessible tracks folder (`~/Music/AIzbik` on Linux, `C:\Users\<User>\Music\AIzbik` on Windows).
+pub fn music_dir() -> PathBuf {
+    let base = dirs::audio_dir()
+        .or_else(dirs::home_dir)
+        .unwrap_or_else(data_dir);
+    let dir = base.join("AIzbik");
+    let _ = fs::create_dir_all(&dir);
+    dir
+}
+
 pub fn config_path() -> PathBuf {
     data_dir().join("config.json")
 }

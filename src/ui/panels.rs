@@ -6,7 +6,7 @@ use crate::soundcloud::ScTrack;
 use crate::theme::{SkinPalette, mix, with_alpha};
 use crate::ui::widgets::{
     IconKind, draw_cover, draw_icon, eq_fader, font_bold, font_med, font_mono, font_reg,
-    icon_button, pill_button, styled_slider, toggle_row,
+    icon_button, pill_button, styled_slider, toggle_row, toggle_row_desc,
 };
 use egui::{
     Align, Align2, CornerRadius, Layout, RichText, ScrollArea, Sense, Stroke, StrokeKind,
@@ -35,6 +35,7 @@ pub struct PanelState<'a> {
     pub position_sec: f64,
     pub duration_sec: f64,
     pub lyrics: &'a TrackLyrics,
+    pub lyrics_loading: bool,
     pub search_source: &'a mut SearchSource,
     pub search_query: &'a mut String,
     pub focus_search: bool,
@@ -74,6 +75,7 @@ pub struct PanelActions {
     pub eq_changed: bool,
     pub speed_changed: bool,
     pub config_changed: bool,
+    pub play_favorites: bool,
     pub play_playlist: Option<usize>,
     pub create_playlist: Option<String>,
     pub delete_playlist: Option<usize>,
@@ -838,7 +840,7 @@ fn render_playlists(
             false,
             pal,
         );
-        if (pill_button(ui, "Создать", true, pal).clicked() || submit)
+        if (pill_button(ui, "Создать", false, pal).clicked() || submit)
             && !st.new_playlist_name.trim().is_empty()
         {
             act.create_playlist = Some(st.new_playlist_name.trim().to_string());
@@ -847,22 +849,13 @@ fn render_playlists(
     });
     ui.add_space(10.0);
 
-    if st.cfg.playlists.is_empty() {
-        ui.vertical_centered(|ui| {
-            ui.add_space(56.0);
-            ui.label(RichText::new("Нет плейлистов").font(font_bold(15.5)).color(pal.text));
-            ui.add_space(4.0);
-            ui.label(
-                RichText::new("Создай первый и добавляй в него треки")
-                    .font(font_reg(12.5))
-                    .color(pal.text_2),
-            );
-        });
-        return;
-    }
-
+    // Pinned "Избранное" + custom playlists
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+        let fav_label = format!("Избранное · {}", st.cfg.favorites.len());
+        if pill_button(ui, &fav_label, st.selected_playlist.is_none(), pal).clicked() {
+            *st.selected_playlist = None;
+        }
         for (idx, pl) in st.cfg.playlists.iter().enumerate() {
             let active = *st.selected_playlist == Some(idx);
             let label = format!("{} · {}", pl.name, pl.tracks.len());
@@ -872,9 +865,105 @@ fn render_playlists(
         }
     });
 
+    ui.add_space(12.0);
+
+    // Render Favorites when selected_playlist is None
     if st.selected_playlist.is_none() {
-        *st.selected_playlist = Some(0);
+        ui.horizontal(|ui| {
+            if !st.cfg.favorites.is_empty() && pill_button(ui, "Играть все", true, pal).clicked() {
+                act.play_favorites = true;
+            }
+        });
+        ui.add_space(10.0);
+        let favs = st.cfg.favorites.clone();
+        ScrollArea::vertical()
+            .id_salt("fav_tracks_scroll")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                if favs.is_empty() {
+                    ui.vertical_centered(|ui| {
+                        ui.add_space(44.0);
+                        ui.label(
+                            RichText::new("В Избранном пока пусто")
+                                .font(font_bold(15.0))
+                                .color(pal.text),
+                        );
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new("Нажми «+» или сердечко рядом с треком, и он появится здесь")
+                                .font(font_reg(12.5))
+                                .color(pal.text_2),
+                        );
+                    });
+                    return;
+                }
+                for path in favs {
+                    let track = st.library.iter().find(|t| t.path == path);
+                    let title = track
+                        .map(|t| t.display_title().to_string())
+                        .unwrap_or_else(|| {
+                            path.file_stem()
+                                .and_then(|s| s.to_str())
+                                .unwrap_or("Unknown")
+                                .to_string()
+                        });
+                    let artist = track.map(|t| t.display_artist()).unwrap_or("");
+                    let is_cur = st.current_path == Some(path.as_path());
+                    ui.horizontal(|ui| {
+                        let row_w = (ui.available_width() - 28.0).max(120.0);
+                        let (rect, resp) = ui.allocate_exact_size(vec2(row_w, 46.0), Sense::click());
+                        let hov_t = ui
+                            .ctx()
+                            .animate_bool_responsive(resp.id.with("favh"), resp.hovered());
+                        if resp.hovered() {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                        ui.painter().rect_filled(
+                            rect,
+                            CornerRadius::same(11),
+                            if is_cur {
+                                mix(pal.bg, pal.accent, 0.14)
+                            } else {
+                                mix(pal.bg, pal.text, 0.055 * hov_t)
+                            },
+                        );
+                        ui.painter().text(
+                            pos2(rect.left() + 12.0, rect.top() + 15.0),
+                            Align2::LEFT_CENTER,
+                            truncate_str(&title, 38),
+                            font_med(13.0),
+                            if is_cur { pal.accent } else { pal.text },
+                        );
+                        ui.painter().text(
+                            pos2(rect.left() + 12.0, rect.top() + 32.0),
+                            Align2::LEFT_CENTER,
+                            truncate_str(artist, 40),
+                            font_reg(11.5),
+                            pal.text_2,
+                        );
+                        if resp.clicked() {
+                            act.play_track = Some(path.clone());
+                        }
+                        if icon_button(
+                            ui,
+                            IconKind::Close,
+                            22.0,
+                            11.0,
+                            pal.icon_dim,
+                            pal.pill_on,
+                            "Убрать из Избранного",
+                        )
+                        .clicked()
+                        {
+                            act.toggle_favorite = Some(path);
+                        }
+                    });
+                    ui.add_space(3.0);
+                }
+            });
+        return;
     }
+
     let Some(sel_idx) = *st.selected_playlist else {
         return;
     };
@@ -883,7 +972,6 @@ fn render_playlists(
         return;
     };
 
-    ui.add_space(12.0);
     ui.horizontal(|ui| {
         if pill_button(ui, "Играть все", true, pal).clicked() {
             act.play_playlist = Some(sel_idx);
@@ -976,15 +1064,29 @@ fn render_playlists(
 }
 
 fn render_lyrics(ui: &mut Ui, pal: &SkinPalette, st: &PanelState<'_>, act: &mut PanelActions) {
+    if st.lyrics_loading {
+        ui.vertical_centered(|ui| {
+            ui.add_space(84.0);
+            ui.label(
+                RichText::new("Ищу текст песни...")
+                    .font(font_med(15.5))
+                    .color(pal.text_2),
+            );
+        });
+        return;
+    }
+
     if st.lyrics.is_empty() {
         ui.vertical_centered(|ui| {
             ui.add_space(80.0);
             ui.label(RichText::new("Текст не найден").font(font_bold(17.0)).color(pal.text));
             ui.add_space(8.0);
             ui.label(
-                RichText::new("Положи .lrc или .txt рядом с треком\nили вшей текст в тег LYRICS")
-                    .font(font_reg(13.0))
-                    .color(pal.text_2),
+                RichText::new(
+                    "Автопоиск по LRCLIB ничего не нашёл.\nМожно положить .lrc или .txt рядом с треком.",
+                )
+                .font(font_reg(13.0))
+                .color(pal.text_2),
             );
         });
         return;
@@ -1063,7 +1165,7 @@ fn render_settings(
         .id_salt("settings_scroll")
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            section_card(ui, pal, "Тема плеера", |ui| {
+            section_card(ui, pal, "Внешний вид", |ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
                     for skin in SkinStyle::ALL {
@@ -1090,10 +1192,22 @@ fn render_settings(
                     });
                 }
                 ui.add_space(10.0);
-                if toggle_row(ui, "Спокойный цвет от обложки", &mut st.cfg.dynamic_bg, pal) {
+                if toggle_row_desc(
+                    ui,
+                    "Цвета обложки",
+                    "Фон подстраивается под цвета текущего трека",
+                    &mut st.cfg.dynamic_bg,
+                    pal,
+                ) {
                     act.config_changed = true;
                 }
-                if toggle_row(ui, "Бейдж формата и битрейта", &mut st.cfg.show_tech_badge, pal) {
+                if toggle_row_desc(
+                    ui,
+                    "Фон в такт музыке",
+                    "Мягкое переливание и пульсация фона в ритме",
+                    &mut st.cfg.reactive_bg,
+                    pal,
+                ) {
                     act.config_changed = true;
                 }
             });
@@ -1212,14 +1326,15 @@ fn render_settings(
 
             ui.add_space(12.0);
 
-            section_card(ui, pal, "Папки медиатеки", |ui| {
-                if st.cfg.folders.is_empty() {
-                    ui.label(
-                        RichText::new("Папки не добавлены.")
-                            .font(font_reg(12.5))
-                            .color(pal.text_2),
-                    );
-                } else {
+            section_card(ui, pal, "Папка треков", |ui| {
+                let default_dir = crate::library::music_dir();
+                ui.label(
+                    RichText::new(format!("Основная: {}", default_dir.display()))
+                        .font(font_mono(11.5))
+                        .color(pal.text_2),
+                );
+                if !st.cfg.folders.is_empty() {
+                    ui.add_space(6.0);
                     for (i, folder) in st.cfg.folders.iter().enumerate() {
                         ui.horizontal(|ui| {
                             ui.add(

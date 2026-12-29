@@ -40,6 +40,7 @@ pub enum IconKind {
     ListBullets,
     QueueList,
     Comment,
+    Gear,
 }
 
 pub fn font_reg(size: f32) -> FontId {
@@ -407,6 +408,17 @@ pub fn draw_icon(painter: &Painter, center: Pos2, size: f32, kind: IconKind, col
             draw_polyline_round(painter, vec![pt(8.2, 12.2), pt(13.8, 12.2)], s);
             draw_polyline_round(painter, vec![pt(8.0, 16.4), pt(6.0, 20.2), pt(11.4, 16.4)], s);
         }
+        IconKind::Gear => {
+            let c = pt(12.0, 12.0);
+            painter.circle_stroke(c, 3.1 * sc, s);
+            painter.circle_stroke(c, 6.4 * sc, Stroke::new((1.65 * sc).clamp(1.2, 2.1), color));
+            for i in 0..8 {
+                let a = (i as f32 / 8.0) * std::f32::consts::TAU;
+                let p0 = pos2(c.x + a.cos() * 6.5 * sc, c.y + a.sin() * 6.5 * sc);
+                let p1 = pos2(c.x + a.cos() * 9.0 * sc, c.y + a.sin() * 9.0 * sc);
+                painter.line_segment([p0, p1], Stroke::new((2.1 * sc).clamp(1.4, 2.6), color));
+            }
+        }
     }
 }
 
@@ -528,12 +540,64 @@ pub fn play_circle_button(
     resp
 }
 
+/// Soft drifting multi-orb cover backdrop that breathes gently in rhythm with `level`.
+pub fn paint_reactive_bg(
+    painter: &Painter,
+    rect: Rect,
+    c1: Color32,
+    c2: Color32,
+    c3: Color32,
+    phase: f32,
+    level: f32,
+    dark: bool,
+) {
+    let min_dim = rect.width().min(rect.height()).max(320.0);
+    let max_dim = rect.width().max(rect.height()).max(480.0);
+    let pulse = 1.0 + level.clamp(0.0, 1.0) * 0.28;
+    let base_alpha = if dark { 0.16 } else { 0.12 };
+    let beat_alpha = level.clamp(0.0, 1.0) * if dark { 0.12 } else { 0.08 };
+
+    let orbs = [
+        (
+            pos2(
+                rect.center().x + (phase * 0.45).sin() * min_dim * 0.22,
+                rect.top() + rect.height() * 0.26 + (phase * 0.35).cos() * min_dim * 0.10,
+            ),
+            max_dim * 0.56 * pulse,
+            c1,
+            base_alpha + beat_alpha,
+        ),
+        (
+            pos2(
+                rect.center().x - (phase * 0.32 + 1.4).cos() * min_dim * 0.26,
+                rect.top() + rect.height() * 0.56 + (phase * 0.28).sin() * min_dim * 0.14,
+            ),
+            max_dim * 0.48 * (1.0 + level * 0.20),
+            c2,
+            base_alpha * 0.85 + beat_alpha * 0.8,
+        ),
+        (
+            pos2(
+                rect.center().x + (phase * 0.25 + 2.7).sin() * min_dim * 0.18,
+                rect.bottom() - rect.height() * 0.22 + (phase * 0.40).cos() * min_dim * 0.08,
+            ),
+            max_dim * 0.42 * (1.0 + level * 0.16),
+            c3,
+            base_alpha * 0.65 + beat_alpha * 0.6,
+        ),
+    ];
+
+    for (center, radius, color, alpha) in orbs {
+        paint_radial_glow(painter, center, radius, color, alpha.min(0.36));
+    }
+}
+
 pub fn pill_button(ui: &mut Ui, label: &str, active: bool, pal: &SkinPalette) -> Response {
     let font = font_med(12.5);
     let galley = ui
         .painter()
         .layout_no_wrap(label.to_string(), font.clone(), pal.text);
-    let desired = vec2(galley.size().x + 24.0, 30.0);
+    let desired = vec2(galley.size().x + 22.0, 30.0);
     let (rect, resp) = ui.allocate_exact_size(desired, Sense::click());
     let hov_t = ui
         .ctx()
@@ -541,30 +605,60 @@ pub fn pill_button(ui: &mut Ui, label: &str, active: bool, pal: &SkinPalette) ->
     let act_t = ui
         .ctx()
         .animate_bool_responsive(resp.id.with("pa"), active);
+    let dn_t = ui
+        .ctx()
+        .animate_bool_responsive(resp.id.with("pd"), resp.is_pointer_button_down_on());
     if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
-    let idle_bg = mix(pal.pill, pal.pill_on, hov_t);
-    let bg = mix(idle_bg, pal.accent, act_t);
-    let fg = mix(pal.text, pal.on_accent, act_t);
+
+    // Soft Telegram-style minimal matte tint (no harsh neon blobs!)
+    let base_idle = mix(pal.surface, pal.text, 0.055);
+    let base_hov = mix(pal.surface, pal.text, 0.11);
+    let idle_bg = mix(base_idle, base_hov, hov_t);
+    let active_bg = mix(pal.surface, pal.accent, if pal.dark { 0.22 } else { 0.26 });
+    let bg = mix(idle_bg, active_bg, act_t);
+    let bg = mix(bg, pal.surface, dn_t * 0.20);
+
+    let fg = mix(
+        mix(pal.text_2, pal.text, 0.72 + hov_t * 0.28),
+        if pal.dark { pal.accent } else { pal.text },
+        act_t,
+    );
+    let border_col = mix(
+        pal.stroke,
+        mix(pal.surface, pal.accent, 0.42),
+        act_t,
+    );
+
     ui.painter()
-        .rect_filled(rect, CornerRadius::same(15), bg);
-    if !active && hov_t > 0.05 {
-        ui.painter().rect_stroke(
-            rect,
-            CornerRadius::same(15),
-            Stroke::new(1.0, with_alpha(pal.stroke, 1.4)),
-            StrokeKind::Inside,
-        );
-    }
+        .rect_filled(rect, CornerRadius::same(10), bg);
+    ui.painter().rect_stroke(
+        rect,
+        CornerRadius::same(10),
+        Stroke::new(1.0, border_col),
+        StrokeKind::Inside,
+    );
     ui.painter()
         .text(rect.center(), Align2::CENTER_CENTER, label, font, fg);
     resp
 }
 
-/// Custom animated iOS/Linear-style toggle switch (replaces ugly raw egui checkboxes).
+/// Custom animated Telegram-style toggle switch (single line).
 pub fn toggle_row(ui: &mut Ui, label: &str, value: &mut bool, pal: &SkinPalette) -> bool {
-    let h = 30.0;
+    toggle_row_desc(ui, label, "", value, pal)
+}
+
+/// Custom animated Telegram-style toggle switch with optional quiet subtitle.
+pub fn toggle_row_desc(
+    ui: &mut Ui,
+    label: &str,
+    desc: &str,
+    value: &mut bool,
+    pal: &SkinPalette,
+) -> bool {
+    let has_desc = !desc.is_empty();
+    let h = if has_desc { 46.0 } else { 32.0 };
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::click());
     if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -574,23 +668,43 @@ pub fn toggle_row(ui: &mut Ui, label: &str, value: &mut bool, pal: &SkinPalette)
         *value = !*value;
     }
     let t = ui.ctx().animate_bool_responsive(resp.id.with("sw"), *value);
-    ui.painter().text(
-        pos2(rect.left(), rect.center().y),
-        Align2::LEFT_CENTER,
-        label,
-        font_reg(13.0),
-        pal.text,
-    );
-    let sw_w = 38.0;
+    if has_desc {
+        ui.painter().text(
+            pos2(rect.left(), rect.center().y - 8.5),
+            Align2::LEFT_CENTER,
+            label,
+            font_med(13.5),
+            pal.text,
+        );
+        ui.painter().text(
+            pos2(rect.left(), rect.center().y + 9.5),
+            Align2::LEFT_CENTER,
+            desc,
+            font_reg(11.5),
+            pal.text_2,
+        );
+    } else {
+        ui.painter().text(
+            pos2(rect.left(), rect.center().y),
+            Align2::LEFT_CENTER,
+            label,
+            font_med(13.0),
+            pal.text,
+        );
+    }
+    let sw_w = 40.0;
     let sw_h = 22.0;
-    let sw_rect = Rect::from_center_size(pos2(rect.right() - sw_w * 0.5, rect.center().y), vec2(sw_w, sw_h));
+    let sw_rect = Rect::from_center_size(
+        pos2(rect.right() - sw_w * 0.5, rect.center().y),
+        vec2(sw_w, sw_h),
+    );
     let track_col = mix(mix(pal.surface, pal.text, 0.14), pal.accent, t);
     ui.painter()
         .rect_filled(sw_rect, CornerRadius::same(11), track_col);
     let knob_x = sw_rect.left() + 11.0 + t * (sw_w - 22.0);
-    let knob_col = mix(pal.text, pal.on_accent, t);
+    let knob_col = Color32::WHITE;
     ui.painter()
-        .circle_filled(pos2(knob_x, sw_rect.center().y), 8.0, knob_col);
+        .circle_filled(pos2(knob_x, sw_rect.center().y), 8.2, knob_col);
     changed
 }
 

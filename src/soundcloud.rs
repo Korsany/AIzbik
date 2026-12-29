@@ -34,10 +34,7 @@ fn agent() -> ureq::Agent {
 }
 
 fn cache_dir() -> PathBuf {
-    let base = dirs::cache_dir().unwrap_or_else(data_dir);
-    let dir = base.join("aizbik").join("sc");
-    let _ = fs::create_dir_all(&dir);
-    dir
+    crate::library::music_dir()
 }
 
 fn client_id_file() -> PathBuf {

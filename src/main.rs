@@ -2,6 +2,7 @@
 
 mod audio;
 mod library;
+mod lyrics;
 mod media_keys;
 mod model;
 mod soundcloud;

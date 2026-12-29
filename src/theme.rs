@@ -7,6 +7,7 @@ use std::collections::HashMap;
 pub struct CoverStats {
     pub avg: Color32,
     pub dom: Color32,
+    pub secondary: Color32,
     pub neutral: bool,
 }
 
@@ -235,7 +236,14 @@ pub fn cover_stats(img: &RgbaImage) -> CoverStats {
         (chosen[1] / c) as u8,
         (chosen[2] / c) as u8,
     );
-    CoverStats { avg, dom, neutral }
+    let (dh, ds, dv) = rgb_to_hsv(dom.r(), dom.g(), dom.b());
+    let secondary = hsv_to_rgb((dh + 36.0) % 360.0, (ds * 0.85).max(0.18), dv.clamp(0.25, 0.78));
+    CoverStats {
+        avg,
+        dom,
+        secondary,
+        neutral,
+    }
 }
 
 pub fn palette_for(
