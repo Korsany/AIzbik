@@ -107,7 +107,7 @@ fn strip_shell_quotes(s: &str) -> String {
 }
 
 /// Tokenizes a pasted `Copy as cURL` command (supports POSIX `'...'`, `$'...'`, `"..."`, and `\r\n` line continuations).
-fn parse_curl_headers(raw: &str) -> (Option<String>, Option<String>) {
+pub(crate) fn parse_curl_headers(raw: &str) -> (Option<String>, Option<String>) {
     let normalized = raw.replace("\\\r\n", " ").replace("\\\n", " ").replace("^\n", " ");
     let chars: Vec<char> = normalized.chars().collect();
     let mut tokens = Vec::new();

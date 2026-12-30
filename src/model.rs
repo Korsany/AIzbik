@@ -341,6 +341,8 @@ pub struct AppConfig {
     pub vk_user_name: Option<String>,
     pub yandex_token: Option<String>,
     pub yandex_user_name: Option<String>,
+    pub ytm_token: Option<String>,
+    pub ytm_user_name: Option<String>,
 }
 
 impl Default for AppConfig {
@@ -368,6 +370,8 @@ impl Default for AppConfig {
             vk_user_name: None,
             yandex_token: None,
             yandex_user_name: None,
+            ytm_token: None,
+            ytm_user_name: None,
         }
     }
 }

@@ -74,6 +74,13 @@ pub struct PanelState<'a> {
     pub ym_section: &'a mut Option<usize>,
     pub ym_wave_active: bool,
     pub ym_wave_idx: Option<usize>,
+    pub ytm_token_input: &'a mut String,
+    pub ytm_cache: &'a crate::ytm::YtmCache,
+    pub ytm_syncing: bool,
+    pub ytm_error: Option<&'a str>,
+    pub ytm_resolving_key: Option<&'a str>,
+    pub ytm_tab_active: &'a mut bool,
+    pub ytm_playlist_idx: &'a mut Option<usize>,
 }
 
 #[derive(Default)]
@@ -99,6 +106,7 @@ pub struct PanelActions {
     pub seek_sec: Option<f64>,
     pub eq_changed: bool,
     pub speed_changed: bool,
+    pub volume_changed: bool,
     pub config_changed: bool,
     pub play_favorites: bool,
     pub play_playlist: Option<usize>,
@@ -118,6 +126,10 @@ pub struct PanelActions {
     pub ym_wave_start: bool,
     pub ym_play: Option<(crate::yandex::YmTrack, bool)>,
     pub ym_toggle_like: Option<crate::yandex::YmTrack>,
+    pub ytm_connect: Option<String>,
+    pub ytm_sync: bool,
+    pub ytm_logout: bool,
+    pub ytm_play: Option<crate::ytm::YtmTrack>,
     pub open_settings: bool,
 }
 
@@ -1004,20 +1016,24 @@ fn render_playlists(
     });
     ui.add_space(10.0);
 
-    // Pinned "Избранное" + "VK" + "Яндекс" + custom playlists
+    // Pinned "Избранное" + "VK" + "Яндекс" + "YT Music" + custom playlists
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
         let fav_label = format!("Избранное · {}", st.cfg.favorites.len());
         if pill_button(
             ui,
             &fav_label,
-            !*st.vk_tab_active && !*st.ym_tab_active && st.selected_playlist.is_none(),
+            !*st.vk_tab_active
+                && !*st.ym_tab_active
+                && !*st.ytm_tab_active
+                && st.selected_playlist.is_none(),
             pal,
         )
         .clicked()
         {
             *st.vk_tab_active = false;
             *st.ym_tab_active = false;
+            *st.ytm_tab_active = false;
             *st.selected_playlist = None;
         }
         let vk_label = if st.cfg.vk_token.is_some() {
@@ -1028,6 +1044,7 @@ fn render_playlists(
         if pill_button(ui, &vk_label, *st.vk_tab_active, pal).clicked() {
             *st.vk_tab_active = true;
             *st.ym_tab_active = false;
+            *st.ytm_tab_active = false;
             *st.selected_playlist = None;
         }
         let ym_label = if st.cfg.yandex_token.is_some() {
@@ -1038,15 +1055,30 @@ fn render_playlists(
         if pill_button(ui, &ym_label, *st.ym_tab_active, pal).clicked() {
             *st.ym_tab_active = true;
             *st.vk_tab_active = false;
+            *st.ytm_tab_active = false;
+            *st.selected_playlist = None;
+        }
+        let ytm_label = if st.cfg.ytm_token.is_some() {
+            format!("YT Music · {}", st.ytm_cache.likes.len())
+        } else {
+            "YT Music".to_string()
+        };
+        if pill_button(ui, &ytm_label, *st.ytm_tab_active, pal).clicked() {
+            *st.ytm_tab_active = true;
+            *st.vk_tab_active = false;
+            *st.ym_tab_active = false;
             *st.selected_playlist = None;
         }
         for (idx, pl) in st.cfg.playlists.iter().enumerate() {
-            let active =
-                !*st.vk_tab_active && !*st.ym_tab_active && *st.selected_playlist == Some(idx);
+            let active = !*st.vk_tab_active
+                && !*st.ym_tab_active
+                && !*st.ytm_tab_active
+                && *st.selected_playlist == Some(idx);
             let label = format!("{} · {}", pl.name, pl.tracks.len());
             if pill_button(ui, &label, active, pal).clicked() {
                 *st.vk_tab_active = false;
                 *st.ym_tab_active = false;
+                *st.ytm_tab_active = false;
                 *st.selected_playlist = Some(idx);
             }
         }
@@ -1060,6 +1092,10 @@ fn render_playlists(
     }
     if *st.ym_tab_active {
         render_yandex_playlists(ui, pal, st, act);
+        return;
+    }
+    if *st.ytm_tab_active {
+        render_ytm_playlists(ui, pal, st, act);
         return;
     }
 
@@ -2028,6 +2064,156 @@ fn render_yandex_playlists(
         });
 }
 
+fn render_ytm_playlists(
+    ui: &mut Ui,
+    pal: &SkinPalette,
+    st: &mut PanelState<'_>,
+    act: &mut PanelActions,
+) {
+    if st.cfg.ytm_token.is_none() {
+        ui.vertical_centered(|ui| {
+            ui.add_space(40.0);
+            ui.label(
+                RichText::new("YouTube Music не подключена")
+                    .font(font_bold(16.0))
+                    .color(pal.text),
+            );
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new(
+                    "Войди через Google в Настройках — лайки и плейлисты\nвозьмутся из YT Music (с фоллбэком аудио на SC / Hitmo).",
+                )
+                .font(font_reg(12.5))
+                .color(pal.text_2),
+            );
+            ui.add_space(14.0);
+            if pill_button(ui, "Открыть Настройки", true, pal).clicked() {
+                act.open_settings = true;
+            }
+        });
+        return;
+    }
+
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+        let sync_lbl = if st.ytm_syncing {
+            "Синхр..."
+        } else {
+            "Обновить"
+        };
+        if pill_button(ui, sync_lbl, false, pal).clicked() && !st.ytm_syncing {
+            act.ytm_sync = true;
+        }
+        let likes_lbl = format!("Мне нравится · {}", st.ytm_cache.likes.len());
+        if pill_button(ui, &likes_lbl, st.ytm_playlist_idx.is_none(), pal).clicked() {
+            *st.ytm_playlist_idx = None;
+        }
+        for (i, pl) in st.ytm_cache.playlists.iter().enumerate() {
+            let lbl = format!("{} · {}", truncate_str(&pl.title, 20), pl.count);
+            if pill_button(ui, &lbl, *st.ytm_playlist_idx == Some(i), pal).clicked() {
+                *st.ytm_playlist_idx = Some(i);
+            }
+        }
+    });
+
+    if let Some(err) = st.ytm_error {
+        ui.add_space(6.0);
+        ui.label(RichText::new(err).font(font_reg(12.0)).color(pal.accent));
+    }
+
+    ui.add_space(10.0);
+
+    let tracks: &[crate::ytm::YtmTrack] = match *st.ytm_playlist_idx {
+        None => &st.ytm_cache.likes,
+        Some(idx) => st
+            .ytm_cache
+            .playlists
+            .get(idx)
+            .map(|p| p.tracks.as_slice())
+            .unwrap_or(&[]),
+    };
+
+    if tracks.is_empty() {
+        ui.vertical_centered(|ui| {
+            ui.add_space(36.0);
+            let msg = if st.ytm_syncing {
+                "Загружаю треки из YouTube Music..."
+            } else {
+                "Список пуст — нажми «Обновить»"
+            };
+            ui.label(RichText::new(msg).font(font_reg(13.0)).color(pal.text_2));
+        });
+        return;
+    }
+
+    ScrollArea::vertical()
+        .id_salt("ytm_tracks_scroll")
+        .auto_shrink([false, false])
+        .show_rows(ui, 50.0, tracks.len(), |ui, range| {
+            for idx in range {
+                let Some(yt) = tracks.get(idx) else {
+                    continue;
+                };
+                let key = yt.key();
+                let is_loading = st.ytm_resolving_key == Some(key.as_str());
+                let (rect, resp) =
+                    ui.allocate_exact_size(vec2(ui.available_width(), 46.0), Sense::click());
+                let hov_t = ui
+                    .ctx()
+                    .animate_bool_responsive(resp.id.with("ytmh"), resp.hovered());
+                if resp.hovered() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                ui.painter().rect_filled(
+                    rect,
+                    CornerRadius::same(11),
+                    if is_loading {
+                        mix(pal.bg, pal.accent, 0.16)
+                    } else {
+                        mix(pal.bg, pal.text, 0.055 * hov_t)
+                    },
+                );
+                let max_w = (rect.width() - 78.0).max(80.0);
+                crate::ui::widgets::paint_text_ellipsis(
+                    ui.painter(),
+                    pos2(rect.left() + 12.0, rect.top() + 16.0),
+                    Align2::LEFT_CENTER,
+                    &yt.title,
+                    font_med(13.0),
+                    if is_loading { pal.accent } else { pal.text },
+                    max_w,
+                );
+                crate::ui::widgets::paint_text_ellipsis(
+                    ui.painter(),
+                    pos2(rect.left() + 12.0, rect.top() + 32.0),
+                    Align2::LEFT_CENTER,
+                    &yt.artist,
+                    font_reg(11.5),
+                    pal.text_2,
+                    max_w,
+                );
+                let right_txt = if is_loading {
+                    "Ищу...".to_string()
+                } else if yt.duration_sec > 0 {
+                    format_time(yt.duration_sec as f64)
+                } else {
+                    String::new()
+                };
+                ui.painter().text(
+                    pos2(rect.right() - 12.0, rect.center().y),
+                    Align2::RIGHT_CENTER,
+                    right_txt,
+                    font_mono(11.0),
+                    if is_loading { pal.accent } else { pal.text_2 },
+                );
+                if resp.clicked() && !is_loading {
+                    act.ytm_play = Some(yt.clone());
+                }
+                ui.add_space(4.0);
+            }
+        });
+}
+
 fn open_external_url(ctx: &egui::Context, url: &str) {
     #[cfg(target_os = "android")]
     {
@@ -2294,6 +2480,116 @@ fn render_settings(
 
             ui.add_space(12.0);
 
+            section_card(ui, pal, "YouTube Music (аккаунт)", |ui| {
+                if st.cfg.ytm_token.is_some() {
+                    let name = st
+                        .cfg
+                        .ytm_user_name
+                        .as_deref()
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("Подключено");
+                    ui.label(RichText::new(name).font(font_med(13.5)).color(pal.text));
+                    ui.add_space(2.0);
+                    ui.label(
+                        RichText::new(format!(
+                            "Мне нравится: {} · Плейлистов: {}",
+                            st.ytm_cache.likes.len(),
+                            st.ytm_cache.playlists.len()
+                        ))
+                        .font(font_reg(12.0))
+                        .color(pal.text_2),
+                    );
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        let sync_lbl = if st.ytm_syncing {
+                            "Синхр..."
+                        } else {
+                            "Обновить"
+                        };
+                        if pill_button(ui, sync_lbl, true, pal).clicked() && !st.ytm_syncing {
+                            act.ytm_sync = true;
+                        }
+                        if pill_button(ui, "Выйти", false, pal).clicked() {
+                            act.ytm_logout = true;
+                        }
+                    });
+                    if let Some(err) = st.ytm_error {
+                        ui.add_space(6.0);
+                        ui.label(RichText::new(err).font(font_reg(11.5)).color(pal.accent));
+                    }
+                } else {
+                    #[cfg(target_os = "android")]
+                    {
+                        ui.label(
+                            RichText::new(
+                                "Нажми «Войти через Google» — откроется встроенный вход. Сессия YT Music подтянется автоматически.",
+                            )
+                            .font(font_reg(12.0))
+                            .color(pal.text_2),
+                        );
+                        ui.add_space(8.0);
+                        if pill_button(ui, "Войти через Google", true, pal).clicked()
+                            && !st.ytm_syncing
+                        {
+                            crate::android::open_ytm_login();
+                        }
+                        ui.add_space(8.0);
+                    }
+                    #[cfg(not(target_os = "android"))]
+                    {
+                        ui.label(
+                            RichText::new(
+                                "1. Открой music.youtube.com и войди в Google.\n2. F12 → Сеть → обнови (F5) → ПКМ по любому запросу music.youtube.com → Копировать → как cURL (или заголовок Cookie).",
+                            )
+                            .font(font_reg(12.0))
+                            .color(pal.text_2),
+                        );
+                        ui.add_space(8.0);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                            if pill_button(ui, "Открыть YouTube Music", true, pal).clicked() {
+                                open_external_url(ui.ctx(), crate::ytm::YTM_URL);
+                            }
+                        });
+                        ui.add_space(8.0);
+                    }
+                    ui.horizontal(|ui| {
+                        let w = (ui.available_width() - 108.0).max(120.0);
+                        let (_, submit) = styled_text_input(
+                            ui,
+                            st.ytm_token_input,
+                            "Вставь cURL или заголовок Cookie...",
+                            false,
+                            w,
+                            36.0,
+                            false,
+                            pal,
+                        );
+                        let btn_lbl = if st.ytm_syncing { "Вхожу..." } else { "Войти" };
+                        if (pill_button(ui, btn_lbl, false, pal).clicked() || submit)
+                            && !st.ytm_syncing
+                            && !st.ytm_token_input.trim().is_empty()
+                        {
+                            act.ytm_connect = Some(st.ytm_token_input.trim().to_string());
+                        }
+                    });
+                    if let Some(err) = st.ytm_error {
+                        ui.add_space(6.0);
+                        ui.label(RichText::new(err).font(font_reg(11.5)).color(pal.accent));
+                    }
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new(
+                            "Куки хранятся локально. Аудио — напрямую с YouTube (фоллбэк SC / Hitmo).",
+                        )
+                        .font(font_reg(11.0))
+                        .color(pal.text_2),
+                    );
+                }
+            });
+
+            ui.add_space(12.0);
+
             section_card(ui, pal, "Внешний вид", |ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
@@ -2339,6 +2635,50 @@ fn render_settings(
                 ) {
                     act.config_changed = true;
                 }
+            });
+
+            ui.add_space(12.0);
+
+            section_card(ui, pal, "Громкость", |ui| {
+                ui.horizontal(|ui| {
+                    let w = (ui.available_width() - 56.0).max(100.0);
+                    let mut display_vol = if st.cfg.muted { 0.0 } else { st.cfg.volume };
+                    if styled_slider(ui, w, &mut display_vol, 0.0..=1.0, pal) {
+                        st.cfg.volume = display_vol.clamp(0.0, 1.0);
+                        st.cfg.muted = st.cfg.volume <= 0.001;
+                        act.volume_changed = true;
+                        act.config_changed = true;
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let pct = (display_vol * 100.0).round() as u32;
+                        ui.label(
+                            RichText::new(format!("{pct}%"))
+                                .font(font_mono(12.0))
+                                .color(pal.text),
+                        );
+                    });
+                });
+                ui.add_space(8.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    let mute_lbl = if st.cfg.muted { "Вкл. звук" } else { "Без звука" };
+                    if pill_button(ui, mute_lbl, st.cfg.muted, pal).clicked() {
+                        st.cfg.muted = !st.cfg.muted;
+                        act.volume_changed = true;
+                        act.config_changed = true;
+                    }
+                    for p in [0.25f32, 0.5, 0.75, 1.0] {
+                        let active = !st.cfg.muted && (st.cfg.volume - p).abs() < 0.02;
+                        if pill_button(ui, &format!("{}%", (p * 100.0) as u32), active, pal)
+                            .clicked()
+                        {
+                            st.cfg.volume = p;
+                            st.cfg.muted = false;
+                            act.volume_changed = true;
+                            act.config_changed = true;
+                        }
+                    }
+                });
             });
 
             ui.add_space(12.0);

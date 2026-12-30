@@ -35,6 +35,7 @@ javac -source 11 -target 11 -cp "${PLATFORM}" -d "${BUILD_DIR}/classes" \
   "${ROOT}/android/src/ru/korsany/aizbik/MainActivity.java" \
   "${ROOT}/android/src/ru/korsany/aizbik/VkLoginActivity.java" \
   "${ROOT}/android/src/ru/korsany/aizbik/YandexLoginActivity.java" \
+  "${ROOT}/android/src/ru/korsany/aizbik/YtmLoginActivity.java" \
   "${ROOT}/android/src/ru/korsany/aizbik/PlaybackService.java" \
   "${ROOT}/android/src/ru/korsany/aizbik/ApkFileProvider.java"
 

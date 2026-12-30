@@ -21,6 +21,7 @@ static KEYBOARD_OPEN: Mutex<bool> = Mutex::new(false);
 static IME_STATE: Mutex<(Option<String>, bool)> = Mutex::new((None, false));
 static VK_SESSION: Mutex<Option<(String, String)>> = Mutex::new(None);
 static YM_TOKEN: Mutex<Option<String>> = Mutex::new(None);
+static YTM_SESSION: Mutex<Option<(String, String)>> = Mutex::new(None);
 
 pub fn init_bridge(app: &android_activity::AndroidApp) {
     if let Some(p) = app.internal_data_path() {
@@ -225,6 +226,40 @@ pub extern "system" fn Java_ru_korsany_aizbik_MainActivity_nativeOnYandexToken(
         let rust_tok: String = s.into();
         if let Ok(mut g) = YM_TOKEN.lock() {
             *g = Some(rust_tok);
+        }
+    }
+}
+
+pub fn open_ytm_login() {
+    let Some(bridge) = BRIDGE.get() else {
+        return;
+    };
+    let Ok(mut env) = bridge.vm.attach_current_thread() else {
+        return;
+    };
+    let _ = env.call_method(bridge.activity.as_obj(), "openYtmLogin", "()V", &[]);
+}
+
+pub fn take_ytm_session() -> Option<(String, String)> {
+    YTM_SESSION.lock().ok()?.take()
+}
+
+/// Called from Java YtmLoginActivity once WebView captures Google cookies and clean User-Agent.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_ru_korsany_aizbik_MainActivity_nativeOnYtmCookie(
+    mut env: jni::JNIEnv<'_>,
+    _cls: JClass<'_>,
+    cookie: JString<'_>,
+    user_agent: JString<'_>,
+) {
+    if let Ok(s) = env.get_string(&cookie) {
+        let rust_cookie: String = s.into();
+        let rust_ua: String = env
+            .get_string(&user_agent)
+            .map(|u| u.into())
+            .unwrap_or_default();
+        if let Ok(mut g) = YTM_SESSION.lock() {
+            *g = Some((rust_cookie, rust_ua));
         }
     }
 }

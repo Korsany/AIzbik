@@ -81,6 +81,14 @@ enum BgResult {
         liked: bool,
         result: Result<(), String>,
     },
+    YtmSynced {
+        cookie: String,
+        result: Result<crate::ytm::YtmCache, String>,
+    },
+    YtmTrackReady {
+        key: String,
+        result: Result<Track, String>,
+    },
 }
 
 pub struct AIzbikApp {
@@ -158,6 +166,14 @@ pub struct AIzbikApp {
     ym_pending_wave_start: bool,
     ym_pending_show_player: bool,
     ym_current_track: Option<crate::yandex::YmTrack>,
+
+    ytm_token_input: String,
+    ytm_cache: crate::ytm::YtmCache,
+    ytm_syncing: bool,
+    ytm_error: Option<String>,
+    ytm_resolving_key: Option<String>,
+    ytm_tab_active: bool,
+    ytm_playlist_idx: Option<usize>,
 
     toast: Option<(String, Instant)>,
     last_save: Instant,
@@ -268,6 +284,13 @@ impl AIzbikApp {
             ym_pending_wave_start: false,
             ym_pending_show_player: false,
             ym_current_track: None,
+            ytm_token_input: String::new(),
+            ytm_cache: crate::ytm::load_cache(),
+            ytm_syncing: false,
+            ytm_error: None,
+            ytm_resolving_key: None,
+            ytm_tab_active: false,
+            ytm_playlist_idx: None,
             toast,
             last_save: Instant::now(),
             config_dirty: false,
@@ -496,6 +519,48 @@ impl AIzbikApp {
         thread::spawn(move || {
             let result = crate::yandex::resolve_and_download(&yt, &token, source);
             let _ = tx.send(BgResult::YmTrackReady { key, result });
+        });
+    }
+
+    fn start_ytm_sync(&mut self, raw_or_cookie: String, user_agent: Option<String>) {
+        if self.ytm_syncing {
+            return;
+        }
+        let Some((cookie, parsed_ua)) = crate::ytm::extract_session(&raw_or_cookie) else {
+            self.ytm_error =
+                Some("Не нашёл SAPISID / __Secure-3PAPISID (вставь cURL или Cookie)".to_string());
+            return;
+        };
+        let ua = user_agent
+            .or(parsed_ua)
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| self.ytm_cache.user_agent.clone());
+        self.ytm_syncing = true;
+        self.ytm_error = None;
+        let tx = self.bg_tx.clone();
+        thread::spawn(move || {
+            let result = crate::ytm::sync_account(&cookie, &ua);
+            let _ = tx.send(BgResult::YtmSynced { cookie, result });
+        });
+    }
+
+    fn start_ytm_play(&mut self, yt: crate::ytm::YtmTrack) {
+        self.ym_wave_active = false;
+        self.ym_current_track = None;
+        if let Some(p) = crate::ytm::cached_track_path(&yt)
+            && self.library.iter().any(|t| t.path == p)
+        {
+            self.load_track(p, true);
+            self.view = AppView::Player;
+            return;
+        }
+        let key = yt.key();
+        self.ytm_resolving_key = Some(key.clone());
+        let source = self.cfg.online_source;
+        let tx = self.bg_tx.clone();
+        thread::spawn(move || {
+            let result = crate::ytm::resolve_and_download(&yt, source);
+            let _ = tx.send(BgResult::YtmTrackReady { key, result });
         });
     }
 
@@ -1347,6 +1412,54 @@ impl AIzbikApp {
                         self.show_toast(err);
                     }
                 },
+                BgResult::YtmSynced { cookie, result } => {
+                    self.ytm_syncing = false;
+                    match result {
+                        Ok(cache) => {
+                            let msg = format!(
+                                "YT Music: {} · {} лайк. · {} плейл.",
+                                cache.user_name,
+                                cache.likes.len(),
+                                cache.playlists.len()
+                            );
+                            self.cfg.ytm_token = Some(cookie);
+                            self.cfg.ytm_user_name = Some(cache.user_name.clone());
+                            self.ytm_token_input.clear();
+                            self.ytm_cache = cache;
+                            self.ytm_error = None;
+                            self.config_dirty = true;
+                            self.show_toast(msg);
+                        }
+                        Err(err) => {
+                            self.ytm_error = Some(err.clone());
+                            self.show_toast(err);
+                        }
+                    }
+                }
+                BgResult::YtmTrackReady { key, result } => {
+                    if self.ytm_resolving_key.as_deref() == Some(key.as_str()) {
+                        self.ytm_resolving_key = None;
+                    }
+                    match result {
+                        Ok(track) => {
+                            let path = track.path.clone();
+                            if let Some(existing) = self.library.iter_mut().find(|t| t.path == path)
+                            {
+                                *existing = track;
+                            } else {
+                                self.library.push(track);
+                            }
+                            self.filter_dirty = true;
+                            let lib_clone = self.library.clone();
+                            thread::spawn(move || library::save_library_cache(&lib_clone));
+                            self.load_track(path, true);
+                            self.view = AppView::Player;
+                        }
+                        Err(err) => {
+                            self.show_toast(err);
+                        }
+                    }
+                }
             }
         }
 
@@ -1639,6 +1752,10 @@ impl AIzbikApp {
         if a.speed_changed {
             self.audio.send(AudioCmd::SetSpeed(self.cfg.speed));
         }
+        if a.volume_changed {
+            let eff = if self.cfg.muted { 0.0 } else { self.cfg.volume };
+            self.audio.send(AudioCmd::SetVolume(eff));
+        }
         if a.config_changed {
             self.config_dirty = true;
         }
@@ -1747,6 +1864,27 @@ impl AIzbikApp {
         if let Some(yt) = a.ym_toggle_like {
             self.toggle_ym_like(yt);
         }
+        if let Some(raw) = a.ytm_connect {
+            self.start_ytm_sync(raw, None);
+        }
+        if a.ytm_sync {
+            if let Some(tok) = self.cfg.ytm_token.clone() {
+                self.start_ytm_sync(tok, None);
+            }
+        }
+        if a.ytm_logout {
+            self.cfg.ytm_token = None;
+            self.cfg.ytm_user_name = None;
+            self.ytm_cache = crate::ytm::YtmCache::default();
+            self.ytm_error = None;
+            self.ytm_playlist_idx = None;
+            crate::ytm::clear_cache();
+            self.config_dirty = true;
+            self.show_toast("Вышли из YouTube Music");
+        }
+        if let Some(yt) = a.ytm_play {
+            self.start_ytm_play(yt);
+        }
         if a.open_settings {
             self.view = AppView::Settings;
         }
@@ -1795,7 +1933,9 @@ impl eframe::App for AIzbikApp {
             || self.vk_resolving_key.is_some()
             || self.ym_syncing
             || self.ym_wave_loading
-            || self.ym_resolving_key.is_some();
+            || self.ym_resolving_key.is_some()
+            || self.ytm_syncing
+            || self.ytm_resolving_key.is_some();
         let active_anim = pal_differs || bg_active || self.sc_debounce.is_some();
 
         if is_visible && active_anim {
@@ -1862,6 +2002,9 @@ impl eframe::App for AIzbikApp {
             }
             if let Some(tok) = crate::android::take_yandex_token() {
                 self.start_ym_sync(tok);
+            }
+            if let Some((cookie, ua)) = crate::android::take_ytm_session() {
+                self.start_ytm_sync(cookie, Some(ua));
             }
             let native_ppp = ctx.input(|i| i.viewport().native_pixels_per_point).unwrap_or(ctx.pixels_per_point());
             let snapped = native_ppp.round().clamp(1.0, 4.0);
@@ -2084,6 +2227,13 @@ impl eframe::App for AIzbikApp {
                         ym_section: &mut self.ym_section,
                         ym_wave_active: self.ym_wave_active,
                         ym_wave_idx: self.ym_wave_idx,
+                        ytm_token_input: &mut self.ytm_token_input,
+                        ytm_cache: &self.ytm_cache,
+                        ytm_syncing: self.ytm_syncing,
+                        ytm_error: self.ytm_error.as_deref(),
+                        ytm_resolving_key: self.ytm_resolving_key.as_deref(),
+                        ytm_tab_active: &mut self.ytm_tab_active,
+                        ytm_playlist_idx: &mut self.ytm_playlist_idx,
                     };
                     panel_act = Some(render_subview(ui, &pal, &mut state));
                     if self.search_query != prev_search {

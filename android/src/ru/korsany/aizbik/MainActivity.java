@@ -38,6 +38,7 @@ public class MainActivity extends NativeActivity {
     private static native void nativeOnTextSubmit();
     public static native void nativeOnVkCookie(String cookie, String userAgent);
     public static native void nativeOnYandexToken(String token);
+    public static native void nativeOnYtmCookie(String cookie, String userAgent);
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -221,6 +222,16 @@ public class MainActivity extends NativeActivity {
         runOnUiThread(() -> {
             try {
                 Intent intent = new Intent(this, YandexLoginActivity.class);
+                startActivity(intent);
+            } catch (Exception ignored) {
+            }
+        });
+    }
+
+    public void openYtmLogin() {
+        runOnUiThread(() -> {
+            try {
+                Intent intent = new Intent(this, YtmLoginActivity.class);
                 startActivity(intent);
             } catch (Exception ignored) {
             }
