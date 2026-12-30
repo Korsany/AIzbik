@@ -67,6 +67,7 @@ fn pick_asset(assets: &[GhAsset]) -> Option<&GhAsset> {
         assets
             .iter()
             .find(|a| a.name.eq_ignore_ascii_case("aizbik-windows-x86_64.exe"))
+            .or_else(|| assets.iter().find(|a| a.name.to_lowercase().ends_with(".msi")))
             .or_else(|| {
                 assets.iter().find(|a| {
                     let n = a.name.to_lowercase();
@@ -190,7 +191,17 @@ pub fn download_and_install(info: &UpdateInfo) -> Result<(), String> {
 
     #[cfg(target_os = "windows")]
     {
-        let is_setup = info.asset_name.to_lowercase().contains("setup");
+        let lower = info.asset_name.to_lowercase();
+        if lower.ends_with(".msi") {
+            Command::new("msiexec")
+                .arg("/i")
+                .arg(&tmp_path)
+                .arg("/passive")
+                .spawn()
+                .map_err(|e| format!("Не удалось запустить MSI-установщик: {e}"))?;
+            return Ok(());
+        }
+        let is_setup = lower.contains("setup");
         if is_setup {
             Command::new(&tmp_path)
                 .arg("/S")

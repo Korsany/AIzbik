@@ -1,0 +1,101 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product
+    Id="*"
+    Name="AIzbik"
+    Language="1049"
+    Codepage="65001"
+    Version="$(var.Version)"
+    Manufacturer="Korsany"
+    UpgradeCode="7B6C8D4A-3F52-4E81-9A2B-5F0D2C1E8A44">
+
+    <Package
+      Id="*"
+      InstallerVersion="500"
+      Compressed="yes"
+      InstallScope="perUser"
+      Description="AIzbik Music Player"
+      Comments="AIzbik $(var.Version)"
+      Languages="1049"
+      SummaryCodepage="65001" />
+
+    <MajorUpgrade DowngradeErrorMessage="Более новая версия AIzbik уже установлена." />
+    <Media Id="1" Cabinet="aizbik.cab" EmbedCab="yes" />
+
+    <Icon Id="AppIcon" SourceFile="assets/icon.ico" />
+    <Property Id="ARPPRODUCTICON" Value="AppIcon" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/Korsany/AIzbik" />
+    <Property Id="ARPNOREPAIR" Value="yes" />
+
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="LocalAppDataFolder">
+        <Directory Id="INSTALLFOLDER" Name="AIzbik" />
+      </Directory>
+
+      <Directory Id="ProgramMenuFolder">
+        <Directory Id="ApplicationProgramsFolder" Name="AIzbik" />
+      </Directory>
+
+      <Directory Id="DesktopFolder" Name="Desktop" />
+    </Directory>
+
+    <DirectoryRef Id="INSTALLFOLDER">
+      <Component Id="MainExecutable" Guid="D1A6F8E2-4C93-4B7A-8E11-2A9F5C7B3D01" Win64="yes">
+        <File Id="AizbikExe" Name="aizbik.exe" Source="$(var.ExePath)" KeyPath="no" />
+        <File Id="AizbikIco" Name="icon.ico" Source="assets/icon.ico" KeyPath="no" />
+        <RegistryValue
+          Root="HKCU"
+          Key="Software\Korsany\AIzbik"
+          Name="InstallDir"
+          Type="string"
+          Value="[INSTALLFOLDER]"
+          KeyPath="yes" />
+      </Component>
+    </DirectoryRef>
+
+    <DirectoryRef Id="ApplicationProgramsFolder">
+      <Component Id="StartMenuShortcut" Guid="E2B7A9F3-5DA4-4C8B-9F22-3B0E6D8C4E02" Win64="yes">
+        <Shortcut
+          Id="AppStartMenuShortcut"
+          Name="AIzbik"
+          Description="AIzbik Music Player"
+          Target="[INSTALLFOLDER]aizbik.exe"
+          WorkingDirectory="INSTALLFOLDER"
+          Icon="AppIcon" />
+        <RemoveFolder Id="RemoveProgramsFolder" On="uninstall" />
+        <RegistryValue
+          Root="HKCU"
+          Key="Software\Korsany\AIzbik"
+          Name="StartMenuShortcut"
+          Type="integer"
+          Value="1"
+          KeyPath="yes" />
+      </Component>
+    </DirectoryRef>
+
+    <DirectoryRef Id="DesktopFolder">
+      <Component Id="DesktopShortcut" Guid="F3C8B0A4-6EB5-4D9C-A033-4C1F7E9D5F03" Win64="yes">
+        <Shortcut
+          Id="AppDesktopShortcut"
+          Name="AIzbik"
+          Description="AIzbik Music Player"
+          Target="[INSTALLFOLDER]aizbik.exe"
+          WorkingDirectory="INSTALLFOLDER"
+          Icon="AppIcon" />
+        <RegistryValue
+          Root="HKCU"
+          Key="Software\Korsany\AIzbik"
+          Name="DesktopShortcut"
+          Type="integer"
+          Value="1"
+          KeyPath="yes" />
+      </Component>
+    </DirectoryRef>
+
+    <Feature Id="DefaultFeature" Title="AIzbik" Level="1">
+      <ComponentRef Id="MainExecutable" />
+      <ComponentRef Id="StartMenuShortcut" />
+      <ComponentRef Id="DesktopShortcut" />
+    </Feature>
+  </Product>
+</Wix>
