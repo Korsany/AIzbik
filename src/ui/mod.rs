@@ -303,7 +303,7 @@ impl AIzbikApp {
         }
         let tx = self.bg_tx.clone();
         thread::spawn(move || {
-            let result = crate::updater::check_for_update();
+            let result = crate::updater::check_for_update(!silent);
             let _ = tx.send(BgResult::UpdateChecked { silent, result });
         });
     }
@@ -924,7 +924,12 @@ impl AIzbikApp {
                     self.update_checking = false;
                     match result {
                         Ok(Some(info)) => {
-                            self.update_status = Some(format!("Доступна v{}", info.version));
+                            let label = if info.is_rebuild {
+                                format!("Доступна пересборка v{}", info.version)
+                            } else {
+                                format!("Доступна v{}", info.version)
+                            };
+                            self.update_status = Some(label);
                             self.update_dismissed = false;
                             self.update_available = Some(info);
                         }
