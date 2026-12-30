@@ -1745,9 +1745,6 @@ impl AIzbikApp {
             self.config_dirty = true;
             self.show_toast("Вышли из Яндекс Музыки");
         }
-        if a.ym_wave_more {
-            self.start_ym_wave_more();
-        }
         if a.ym_wave_start {
             let idx = if self.ym_wave_active {
                 self.ym_wave_idx.unwrap_or(0)

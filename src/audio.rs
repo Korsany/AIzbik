@@ -627,6 +627,13 @@ fn decoder_loop(cmd_rx: Receiver<AudioCmd>, event_tx: Sender<AudioEvent>, shared
                             }
                         }
                     }
+                    Err(SymphError::ResetRequired) => {
+                        track.decoder.reset();
+                        decoded_work = true;
+                    }
+                    Err(SymphError::DecodeError(_)) => {
+                        decoded_work = true;
+                    }
                     Err(SymphError::IoError(err))
                         if err.kind() == std::io::ErrorKind::UnexpectedEof =>
                     {

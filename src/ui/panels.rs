@@ -115,7 +115,6 @@ pub struct PanelActions {
     pub ym_connect: Option<String>,
     pub ym_sync: bool,
     pub ym_logout: bool,
-    pub ym_wave_more: bool,
     pub ym_wave_start: bool,
     pub ym_play: Option<(crate::yandex::YmTrack, bool)>,
     pub ym_toggle_like: Option<crate::yandex::YmTrack>,
@@ -1883,14 +1882,6 @@ fn render_yandex_playlists(
             if pill_button(ui, start_lbl, st.ym_wave_active, pal).clicked() && !st.ym_wave_loading {
                 act.ym_wave_start = true;
             }
-            let more_lbl = if st.ym_wave_loading {
-                "Загружаю..."
-            } else {
-                "Ещё треков"
-            };
-            if pill_button(ui, more_lbl, false, pal).clicked() && !st.ym_wave_loading {
-                act.ym_wave_more = true;
-            }
         }
         let likes_lbl = format!("Мне нравится · {}", st.ym_cache.likes.len());
         if pill_button(ui, &likes_lbl, *st.ym_section == Some(0), pal).clicked() {
@@ -1927,8 +1918,6 @@ fn render_yandex_playlists(
             ui.add_space(36.0);
             let msg = if st.ym_syncing || st.ym_wave_loading {
                 "Загружаю треки из Яндекс Музыки..."
-            } else if on_wave {
-                "Волна пуста — нажми «Ещё треков»"
             } else {
                 "Список пуст — нажми «Обновить»"
             };
