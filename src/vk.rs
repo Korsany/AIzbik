@@ -954,15 +954,27 @@ fn pick_best_match(vk: &VkTrack, candidates: Vec<ScTrack>) -> Option<(f32, ScTra
     best
 }
 
-/// Resolves a VK metadata track via SoundCloud and/or Hitmo (no VK audio URLs requested),
+/// Resolves a metadata-only track via SoundCloud and/or Hitmo,
 /// downloads & caches it locally, and returns a playable `Track`.
-pub fn resolve_and_download(vk: &VkTrack, source: OnlineSource) -> Result<Track, String> {
-    let query = format!("{} {}", vk.artist, vk.title).trim().to_string();
+pub fn resolve_meta_track(
+    artist: &str,
+    title: &str,
+    duration_sec: u64,
+    source: OnlineSource,
+) -> Result<Track, String> {
+    let stub = VkTrack {
+        id: 0,
+        owner_id: 0,
+        artist: artist.to_string(),
+        title: title.to_string(),
+        duration_sec,
+    };
+    let query = format!("{} {}", stub.artist, stub.title).trim().to_string();
     let mut best: Option<(f32, ScTrack)> = None;
 
     let try_sc = |best: &mut Option<(f32, ScTrack)>| {
         if let Ok(list) = soundcloud::search_tracks(&query)
-            && let Some(m) = pick_best_match(vk, list)
+            && let Some(m) = pick_best_match(&stub, list)
             && best.as_ref().map(|(b, _)| m.0 > *b).unwrap_or(true)
         {
             *best = Some(m);
@@ -970,7 +982,7 @@ pub fn resolve_and_download(vk: &VkTrack, source: OnlineSource) -> Result<Track,
     };
     let try_hitmo = |best: &mut Option<(f32, ScTrack)>| {
         if let Ok(list) = crate::hitmo::search(&query, 15)
-            && let Some(m) = pick_best_match(vk, list)
+            && let Some(m) = pick_best_match(&stub, list)
             && best.as_ref().map(|(b, _)| m.0 > *b).unwrap_or(true)
         {
             *best = Some(m);
@@ -991,19 +1003,25 @@ pub fn resolve_and_download(vk: &VkTrack, source: OnlineSource) -> Result<Track,
     let Some((_, chosen)) = best else {
         return Err(format!(
             "Не найден на SC/Hitmo: {} — {}",
-            vk.artist, vk.title
+            stub.artist, stub.title
         ));
     };
 
     let mut track = soundcloud::download_and_cache(&chosen)?;
-    if !vk.title.is_empty() {
-        track.title = vk.title.clone();
+    if !stub.title.is_empty() {
+        track.title = stub.title;
     }
-    if !vk.artist.is_empty() {
-        track.artist = vk.artist.clone();
+    if !stub.artist.is_empty() {
+        track.artist = stub.artist;
     }
-    if track.duration_sec == 0 && vk.duration_sec > 0 {
-        track.duration_sec = vk.duration_sec;
+    if track.duration_sec == 0 && stub.duration_sec > 0 {
+        track.duration_sec = stub.duration_sec;
     }
     Ok(track)
+}
+
+/// Resolves a VK metadata track via SoundCloud and/or Hitmo (no VK audio URLs requested),
+/// downloads & caches it locally, and returns a playable `Track`.
+pub fn resolve_and_download(vk: &VkTrack, source: OnlineSource) -> Result<Track, String> {
+    resolve_meta_track(&vk.artist, &vk.title, vk.duration_sec, source)
 }

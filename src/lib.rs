@@ -11,6 +11,7 @@ pub mod theme;
 pub mod ui;
 pub mod updater;
 pub mod vk;
+pub mod yandex;
 
 use egui::{FontData, FontDefinitions, FontFamily, IconData};
 use std::sync::Arc;

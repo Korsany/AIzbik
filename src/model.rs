@@ -339,6 +339,8 @@ pub struct AppConfig {
     pub show_tech_badge: bool,
     pub vk_token: Option<String>,
     pub vk_user_name: Option<String>,
+    pub yandex_token: Option<String>,
+    pub yandex_user_name: Option<String>,
 }
 
 impl Default for AppConfig {
@@ -364,6 +366,8 @@ impl Default for AppConfig {
             show_tech_badge: true,
             vk_token: None,
             vk_user_name: None,
+            yandex_token: None,
+            yandex_user_name: None,
         }
     }
 }

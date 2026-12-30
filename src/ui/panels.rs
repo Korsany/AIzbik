@@ -63,6 +63,15 @@ pub struct PanelState<'a> {
     pub vk_resolving_key: Option<&'a str>,
     pub vk_tab_active: &'a mut bool,
     pub vk_playlist_idx: &'a mut Option<usize>,
+    pub ym_token_input: &'a mut String,
+    pub ym_cache: &'a crate::yandex::YmCache,
+    pub ym_syncing: bool,
+    pub ym_wave_loading: bool,
+    pub ym_error: Option<&'a str>,
+    pub ym_resolving_key: Option<&'a str>,
+    pub ym_tab_active: &'a mut bool,
+    /// `None` = Моя волна, `Some(0)` = Мне нравится, `Some(i + 1)` = playlist[i]
+    pub ym_section: &'a mut Option<usize>,
 }
 
 #[derive(Default)]
@@ -101,6 +110,11 @@ pub struct PanelActions {
     pub vk_sync: bool,
     pub vk_logout: bool,
     pub vk_play: Option<crate::vk::VkTrack>,
+    pub ym_connect: Option<String>,
+    pub ym_sync: bool,
+    pub ym_logout: bool,
+    pub ym_wave_more: bool,
+    pub ym_play: Option<(crate::yandex::YmTrack, bool)>,
     pub open_settings: bool,
 }
 
@@ -987,19 +1001,20 @@ fn render_playlists(
     });
     ui.add_space(10.0);
 
-    // Pinned "Избранное" + "VK" + custom playlists
+    // Pinned "Избранное" + "VK" + "Яндекс" + custom playlists
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
         let fav_label = format!("Избранное · {}", st.cfg.favorites.len());
         if pill_button(
             ui,
             &fav_label,
-            !*st.vk_tab_active && st.selected_playlist.is_none(),
+            !*st.vk_tab_active && !*st.ym_tab_active && st.selected_playlist.is_none(),
             pal,
         )
         .clicked()
         {
             *st.vk_tab_active = false;
+            *st.ym_tab_active = false;
             *st.selected_playlist = None;
         }
         let vk_label = if st.cfg.vk_token.is_some() {
@@ -1009,13 +1024,26 @@ fn render_playlists(
         };
         if pill_button(ui, &vk_label, *st.vk_tab_active, pal).clicked() {
             *st.vk_tab_active = true;
+            *st.ym_tab_active = false;
+            *st.selected_playlist = None;
+        }
+        let ym_label = if st.cfg.yandex_token.is_some() {
+            format!("Яндекс · {}", st.ym_cache.likes.len())
+        } else {
+            "Яндекс".to_string()
+        };
+        if pill_button(ui, &ym_label, *st.ym_tab_active, pal).clicked() {
+            *st.ym_tab_active = true;
+            *st.vk_tab_active = false;
             *st.selected_playlist = None;
         }
         for (idx, pl) in st.cfg.playlists.iter().enumerate() {
-            let active = !*st.vk_tab_active && *st.selected_playlist == Some(idx);
+            let active =
+                !*st.vk_tab_active && !*st.ym_tab_active && *st.selected_playlist == Some(idx);
             let label = format!("{} · {}", pl.name, pl.tracks.len());
             if pill_button(ui, &label, active, pal).clicked() {
                 *st.vk_tab_active = false;
+                *st.ym_tab_active = false;
                 *st.selected_playlist = Some(idx);
             }
         }
@@ -1025,6 +1053,10 @@ fn render_playlists(
 
     if *st.vk_tab_active {
         render_vk_playlists(ui, pal, st, act);
+        return;
+    }
+    if *st.ym_tab_active {
+        render_yandex_playlists(ui, pal, st, act);
         return;
     }
 
@@ -1793,6 +1825,172 @@ fn render_vk_playlists(
         });
 }
 
+fn render_yandex_playlists(
+    ui: &mut Ui,
+    pal: &SkinPalette,
+    st: &mut PanelState<'_>,
+    act: &mut PanelActions,
+) {
+    if st.cfg.yandex_token.is_none() {
+        ui.vertical_centered(|ui| {
+            ui.add_space(40.0);
+            ui.label(
+                RichText::new("Яндекс Музыка не подключена")
+                    .font(font_bold(16.0))
+                    .color(pal.text),
+            );
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new(
+                    "Подключи аккаунт в Настройках — «Моя волна», «Мне нравится» и плейлисты\nвозьмутся из Яндекса, а аудио подтянется с SoundCloud / Hitmo.",
+                )
+                .font(font_reg(12.5))
+                .color(pal.text_2),
+            );
+            ui.add_space(14.0);
+            if pill_button(ui, "Открыть Настройки", true, pal).clicked() {
+                act.open_settings = true;
+            }
+        });
+        return;
+    }
+
+    let on_wave = st.ym_section.is_none();
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+        let sync_lbl = if st.ym_syncing {
+            "Синхр..."
+        } else {
+            "Обновить"
+        };
+        if pill_button(ui, sync_lbl, false, pal).clicked() && !st.ym_syncing {
+            act.ym_sync = true;
+        }
+        let wave_lbl = format!("Моя волна · {}", st.ym_cache.wave.len());
+        if pill_button(ui, &wave_lbl, on_wave, pal).clicked() {
+            *st.ym_section = None;
+        }
+        if on_wave {
+            let more_lbl = if st.ym_wave_loading {
+                "Загружаю..."
+            } else {
+                "Ещё треков"
+            };
+            if pill_button(ui, more_lbl, false, pal).clicked() && !st.ym_wave_loading {
+                act.ym_wave_more = true;
+            }
+        }
+        let likes_lbl = format!("Мне нравится · {}", st.ym_cache.likes.len());
+        if pill_button(ui, &likes_lbl, *st.ym_section == Some(0), pal).clicked() {
+            *st.ym_section = Some(0);
+        }
+        for (i, pl) in st.ym_cache.playlists.iter().enumerate() {
+            let lbl = format!("{} · {}", truncate_str(&pl.title, 20), pl.count);
+            if pill_button(ui, &lbl, *st.ym_section == Some(i + 1), pal).clicked() {
+                *st.ym_section = Some(i + 1);
+            }
+        }
+    });
+
+    if let Some(err) = st.ym_error {
+        ui.add_space(6.0);
+        ui.label(RichText::new(err).font(font_reg(12.0)).color(pal.accent));
+    }
+
+    ui.add_space(10.0);
+
+    let tracks: &[crate::yandex::YmTrack] = match *st.ym_section {
+        None => &st.ym_cache.wave,
+        Some(0) => &st.ym_cache.likes,
+        Some(idx) => st
+            .ym_cache
+            .playlists
+            .get(idx - 1)
+            .map(|p| p.tracks.as_slice())
+            .unwrap_or(&[]),
+    };
+
+    if tracks.is_empty() {
+        ui.vertical_centered(|ui| {
+            ui.add_space(36.0);
+            let msg = if st.ym_syncing || st.ym_wave_loading {
+                "Загружаю треки из Яндекс Музыки..."
+            } else if on_wave {
+                "Волна пуста — нажми «Ещё треков»"
+            } else {
+                "Список пуст — нажми «Обновить»"
+            };
+            ui.label(RichText::new(msg).font(font_reg(13.0)).color(pal.text_2));
+        });
+        return;
+    }
+
+    ScrollArea::vertical()
+        .id_salt("ym_tracks_scroll")
+        .auto_shrink([false, false])
+        .show_rows(ui, 50.0, tracks.len(), |ui, range| {
+            for idx in range {
+                let Some(yt) = tracks.get(idx) else {
+                    continue;
+                };
+                let key = yt.key();
+                let is_loading = st.ym_resolving_key == Some(key.as_str());
+                let (rect, resp) =
+                    ui.allocate_exact_size(vec2(ui.available_width(), 46.0), Sense::click());
+                let hov_t = ui
+                    .ctx()
+                    .animate_bool_responsive(resp.id.with("ymh"), resp.hovered());
+                if resp.hovered() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                ui.painter().rect_filled(
+                    rect,
+                    CornerRadius::same(11),
+                    if is_loading {
+                        mix(pal.bg, pal.accent, 0.16)
+                    } else {
+                        mix(pal.bg, pal.text, 0.055 * hov_t)
+                    },
+                );
+                let max_w = (rect.width() - 78.0).max(80.0);
+                crate::ui::widgets::paint_text_ellipsis(
+                    ui.painter(),
+                    pos2(rect.left() + 12.0, rect.top() + 16.0),
+                    Align2::LEFT_CENTER,
+                    &yt.title,
+                    font_med(13.0),
+                    if is_loading { pal.accent } else { pal.text },
+                    max_w,
+                );
+                crate::ui::widgets::paint_text_ellipsis(
+                    ui.painter(),
+                    pos2(rect.left() + 12.0, rect.top() + 32.0),
+                    Align2::LEFT_CENTER,
+                    &yt.artist,
+                    font_reg(11.5),
+                    pal.text_2,
+                    max_w,
+                );
+                let right_txt = if is_loading {
+                    "Ищу...".to_string()
+                } else {
+                    format_time(yt.duration_sec as f64)
+                };
+                ui.painter().text(
+                    pos2(rect.right() - 12.0, rect.center().y),
+                    Align2::RIGHT_CENTER,
+                    right_txt,
+                    font_mono(11.0),
+                    if is_loading { pal.accent } else { pal.text_2 },
+                );
+                if resp.clicked() && !is_loading {
+                    act.ym_play = Some((yt.clone(), on_wave));
+                }
+                ui.add_space(4.0);
+            }
+        });
+}
+
 fn open_external_url(ctx: &egui::Context, url: &str) {
     #[cfg(target_os = "android")]
     {
@@ -1947,6 +2145,112 @@ fn render_settings(
                         RichText::new("Сессия хранится только локально. Без квоты 2222.")
                             .font(font_reg(11.0))
                             .color(pal.text_2),
+                    );
+                }
+            });
+
+            ui.add_space(12.0);
+
+            section_card(ui, pal, "Яндекс Музыка (аккаунт)", |ui| {
+                if st.cfg.yandex_token.is_some() {
+                    let name = st
+                        .cfg
+                        .yandex_user_name
+                        .as_deref()
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("Подключено");
+                    ui.label(RichText::new(name).font(font_med(13.5)).color(pal.text));
+                    ui.add_space(2.0);
+                    ui.label(
+                        RichText::new(format!(
+                            "Мне нравится: {} · Плейлистов: {} · Волна: {}",
+                            st.ym_cache.likes.len(),
+                            st.ym_cache.playlists.len(),
+                            st.ym_cache.wave.len()
+                        ))
+                        .font(font_reg(12.0))
+                        .color(pal.text_2),
+                    );
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        let sync_lbl = if st.ym_syncing { "Синхр..." } else { "Обновить" };
+                        if pill_button(ui, sync_lbl, true, pal).clicked() && !st.ym_syncing {
+                            act.ym_sync = true;
+                        }
+                        if pill_button(ui, "Выйти", false, pal).clicked() {
+                            act.ym_logout = true;
+                        }
+                    });
+                    if let Some(err) = st.ym_error {
+                        ui.add_space(6.0);
+                        ui.label(RichText::new(err).font(font_reg(11.5)).color(pal.accent));
+                    }
+                } else {
+                    #[cfg(target_os = "android")]
+                    {
+                        ui.label(
+                            RichText::new(
+                                "Нажми «Войти в Яндекс» — откроется встроенный вход. Токен подтянется автоматически.",
+                            )
+                            .font(font_reg(12.0))
+                            .color(pal.text_2),
+                        );
+                        ui.add_space(8.0);
+                        if pill_button(ui, "Войти в Яндекс", true, pal).clicked() && !st.ym_syncing
+                        {
+                            crate::android::open_yandex_login();
+                        }
+                        ui.add_space(8.0);
+                    }
+                    #[cfg(not(target_os = "android"))]
+                    {
+                        ui.label(
+                            RichText::new(
+                                "1. Нажми «Открыть вход Яндекс» и войди в аккаунт.\n2. После редиректа скопируй всю ссылку из адресной строки (#access_token=...) и вставь ниже.",
+                            )
+                            .font(font_reg(12.0))
+                            .color(pal.text_2),
+                        );
+                        ui.add_space(8.0);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                            if pill_button(ui, "Открыть вход Яндекс", true, pal).clicked() {
+                                open_external_url(ui.ctx(), crate::yandex::YM_OAUTH_URL);
+                            }
+                        });
+                        ui.add_space(8.0);
+                    }
+                    ui.horizontal(|ui| {
+                        let w = (ui.available_width() - 108.0).max(120.0);
+                        let (_, submit) = styled_text_input(
+                            ui,
+                            st.ym_token_input,
+                            "Вставь ссылку с access_token...",
+                            false,
+                            w,
+                            36.0,
+                            false,
+                            pal,
+                        );
+                        let btn_lbl = if st.ym_syncing { "Вхожу..." } else { "Войти" };
+                        if (pill_button(ui, btn_lbl, false, pal).clicked() || submit)
+                            && !st.ym_syncing
+                            && !st.ym_token_input.trim().is_empty()
+                        {
+                            act.ym_connect = Some(st.ym_token_input.trim().to_string());
+                        }
+                    });
+                    if let Some(err) = st.ym_error {
+                        ui.add_space(6.0);
+                        ui.label(RichText::new(err).font(font_reg(11.5)).color(pal.accent));
+                    }
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new(
+                            "Токен хранится локально. Аудио грузится с SC / Hitmo.",
+                        )
+                        .font(font_reg(11.0))
+                        .color(pal.text_2),
                     );
                 }
             });

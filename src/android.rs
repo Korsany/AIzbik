@@ -20,6 +20,7 @@ static MEDIA_TX: OnceLock<Mutex<Option<Sender<MediaKeyCmd>>>> = OnceLock::new();
 static KEYBOARD_OPEN: Mutex<bool> = Mutex::new(false);
 static IME_STATE: Mutex<(Option<String>, bool)> = Mutex::new((None, false));
 static VK_SESSION: Mutex<Option<(String, String)>> = Mutex::new(None);
+static YM_TOKEN: Mutex<Option<String>> = Mutex::new(None);
 
 pub fn init_bridge(app: &android_activity::AndroidApp) {
     if let Some(p) = app.internal_data_path() {
@@ -195,6 +196,35 @@ pub extern "system" fn Java_ru_korsany_aizbik_MainActivity_nativeOnVkCookie(
             .unwrap_or_default();
         if let Ok(mut g) = VK_SESSION.lock() {
             *g = Some((rust_cookie, rust_ua));
+        }
+    }
+}
+
+pub fn open_yandex_login() {
+    let Some(bridge) = BRIDGE.get() else {
+        return;
+    };
+    let Ok(mut env) = bridge.vm.attach_current_thread() else {
+        return;
+    };
+    let _ = env.call_method(bridge.activity.as_obj(), "openYandexLogin", "()V", &[]);
+}
+
+pub fn take_yandex_token() -> Option<String> {
+    YM_TOKEN.lock().ok()?.take()
+}
+
+/// Called from Java YandexLoginActivity once WebView captures the OAuth access_token.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_ru_korsany_aizbik_MainActivity_nativeOnYandexToken(
+    mut env: jni::JNIEnv<'_>,
+    _cls: JClass<'_>,
+    token: JString<'_>,
+) {
+    if let Ok(s) = env.get_string(&token) {
+        let rust_tok: String = s.into();
+        if let Ok(mut g) = YM_TOKEN.lock() {
+            *g = Some(rust_tok);
         }
     }
 }
