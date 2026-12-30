@@ -1696,7 +1696,7 @@ fn render_vk_playlists(
             ui.add_space(6.0);
             ui.label(
                 RichText::new(
-                    "Подключи аккаунт в Настройках — списки треков возьмутся из VK,\nа само аудио подтянется с SoundCloud / Hitmo.",
+                    "Подключи аккаунт в Настройках — треки и аудио пойдут напрямую из VK\n(с фоллбэком на SoundCloud / Hitmo, если трек зашифрован).",
                 )
                 .font(font_reg(12.5))
                 .color(pal.text_2),
@@ -1845,7 +1845,7 @@ fn render_yandex_playlists(
             ui.add_space(6.0);
             ui.label(
                 RichText::new(
-                    "Подключи аккаунт в Настройках — «Моя волна», «Мне нравится» и плейлисты\nвозьмутся из Яндекса, а аудио подтянется с SoundCloud / Hitmo.",
+                    "Подключи аккаунт в Настройках — «Моя волна», «Мне нравится» и аудио\nпойдут напрямую из Яндекса (с фоллбэком на SC / Hitmo без Плюса).",
                 )
                 .font(font_reg(12.5))
                 .color(pal.text_2),
@@ -2284,7 +2284,7 @@ fn render_settings(
                     ui.add_space(4.0);
                     ui.label(
                         RichText::new(
-                            "Токен хранится локально. Аудио грузится с SC / Hitmo.",
+                            "Токен хранится локально. Аудио — напрямую с Яндекса (фоллбэк SC / Hitmo).",
                         )
                         .font(font_reg(11.0))
                         .color(pal.text_2),

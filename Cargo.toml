@@ -1,6 +1,6 @@
 [package]
 name = "aizbik"
-version = "1.4.0"
+version = "1.4.1"
 edition = "2024"
 description = "Minimalist, fast music player with SoundCloud/Hitmo streaming and live karaoke lyrics"
 license = "MIT"

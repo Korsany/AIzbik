@@ -313,16 +313,10 @@ impl AIzbikApp {
     }
 
     fn start_vk_play(&mut self, vt: crate::vk::VkTrack) {
-        // Fast path: check if this track is already downloaded/in local library
-        let vt_title = vt.title.trim().to_lowercase();
-        let vt_artist = vt.artist.trim().to_lowercase();
-        if let Some(existing) = self.library.iter().find(|t| {
-            t.path.exists()
-                && t.display_title().trim().to_lowercase() == vt_title
-                && (vt_artist.is_empty()
-                    || t.display_artist().trim().to_lowercase() == vt_artist)
-        }) {
-            let p = existing.path.clone();
+        // Fast path: exact cached VK MP3
+        if let Some(p) = crate::vk::cached_track_path(&vt)
+            && self.library.iter().any(|t| t.path == p)
+        {
             self.load_track(p, true);
             self.view = AppView::Player;
             return;
@@ -330,10 +324,13 @@ impl AIzbikApp {
 
         let key = vt.key();
         self.vk_resolving_key = Some(key.clone());
+        let cookie = self.cfg.vk_token.clone().unwrap_or_default();
+        let ua = self.vk_cache.user_agent.clone();
+        let uid = self.vk_cache.user_id;
         let source = self.cfg.online_source;
         let tx = self.bg_tx.clone();
         thread::spawn(move || {
-            let result = crate::vk::resolve_and_download(&vt, source);
+            let result = crate::vk::resolve_and_download(&vt, &cookie, &ua, uid, source);
             let _ = tx.send(BgResult::VkTrackReady { key, result });
         });
     }
@@ -479,22 +476,12 @@ impl AIzbikApp {
         self.ym_current_track = Some(yt.clone());
         self.ym_pending_show_player = show_player;
 
-        // Fast path: already downloaded locally
-        let yt_title = yt.title.trim().to_lowercase();
-        let yt_artist = yt.artist.trim().to_lowercase();
-        if let Some(found) = self
-            .library
-            .iter()
-            .find(|t| {
-                t.title.trim().to_lowercase() == yt_title
-                    && (yt_artist.is_empty()
-                        || t.artist.trim().to_lowercase().contains(&yt_artist)
-                        || yt_artist.contains(&t.artist.trim().to_lowercase()))
-            })
-            .map(|t| t.path.clone())
+        // Fast path: exact cached Yandex file already registered in library
+        if let Some(p) = crate::yandex::cached_track_path(&yt)
+            && self.library.iter().any(|t| t.path == p)
         {
             self.ym_wave_skips = 0;
-            self.load_track(found, true);
+            self.load_track(p, true);
             if show_player {
                 self.view = AppView::Player;
             }
@@ -503,10 +490,11 @@ impl AIzbikApp {
 
         let key = yt.key();
         self.ym_resolving_key = Some(key.clone());
+        let token = self.cfg.yandex_token.clone().unwrap_or_default();
         let source = self.cfg.online_source;
         let tx = self.bg_tx.clone();
         thread::spawn(move || {
-            let result = crate::yandex::resolve_and_download(&yt, source);
+            let result = crate::yandex::resolve_and_download(&yt, &token, source);
             let _ = tx.send(BgResult::YmTrackReady { key, result });
         });
     }

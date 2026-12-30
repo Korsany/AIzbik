@@ -18,6 +18,12 @@ pub struct VkTrack {
     pub artist: String,
     pub title: String,
     pub duration_sec: u64,
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub action_hash: String,
+    #[serde(default)]
+    pub url_hash: String,
 }
 
 impl VkTrack {
@@ -550,9 +556,19 @@ fn parse_audio_tuple(item: &Value) -> Option<VkTrack> {
     let arr = item.as_array()?;
     let id = arr.first()?.as_i64()?;
     let owner_id = arr.get(1)?.as_i64()?;
+    let url = arr
+        .get(2)
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
     let title = decode_html_entities(arr.get(3)?.as_str()?.trim());
     let artist = decode_html_entities(arr.get(4)?.as_str()?.trim());
     let duration_sec = arr.get(5).and_then(|v| v.as_u64()).unwrap_or(0);
+    let hashes = arr.get(13).and_then(|v| v.as_str()).unwrap_or("");
+    let hash_parts: Vec<&str> = hashes.split('/').collect();
+    let action_hash = hash_parts.get(2).copied().unwrap_or("").to_string();
+    let url_hash = hash_parts.get(5).copied().unwrap_or("").to_string();
     if title.is_empty() {
         return None;
     }
@@ -562,6 +578,9 @@ fn parse_audio_tuple(item: &Value) -> Option<VkTrack> {
         artist,
         title,
         duration_sec,
+        url,
+        action_hash,
+        url_hash,
     })
 }
 
@@ -968,6 +987,9 @@ pub fn resolve_meta_track(
         artist: artist.to_string(),
         title: title.to_string(),
         duration_sec,
+        url: String::new(),
+        action_hash: String::new(),
+        url_hash: String::new(),
     };
     let query = format!("{} {}", stub.artist, stub.title).trim().to_string();
     let mut best: Option<(f32, ScTrack)> = None;
@@ -1020,8 +1042,330 @@ pub fn resolve_meta_track(
     Ok(track)
 }
 
-/// Resolves a VK metadata track via SoundCloud and/or Hitmo (no VK audio URLs requested),
-/// downloads & caches it locally, and returns a playable `Track`.
-pub fn resolve_and_download(vk: &VkTrack, source: OnlineSource) -> Result<Track, String> {
+const VK_ALPHA: &[u8] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMN0PQRSTUVWXYZO123456789+/=";
+
+fn vk_b64_decode(input: &str) -> String {
+    let mut temp = 0u32;
+    let mut bit_idx = 0usize;
+    let mut out = Vec::with_capacity(input.len() * 3 / 4);
+    for b in input.bytes() {
+        let Some(pos) = VK_ALPHA.iter().position(|&c| c == b) else {
+            continue;
+        };
+        temp = if bit_idx % 4 != 0 {
+            temp.wrapping_mul(64).wrapping_add(pos as u32)
+        } else {
+            pos as u32
+        };
+        let old = bit_idx;
+        bit_idx += 1;
+        if old % 4 != 0 {
+            let shift = (-(2 * bit_idx as i32) & 6) as u32;
+            let val = (0xFF & (temp >> shift)) as u8;
+            if val != 0 {
+                out.push(val);
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn vk_shuffle_indices(len: usize, mut seed: i64) -> Vec<usize> {
+    let mut res = vec![0usize; len];
+    if len == 0 {
+        return res;
+    }
+    let l = len as i64;
+    for i in (0..len).rev() {
+        let ii = i as i64;
+        seed = (l.wrapping_mul(ii + 1) ^ seed.wrapping_add(ii)).rem_euclid(l);
+        res[i] = seed as usize;
+    }
+    res
+}
+
+fn apply_vk_shuffle(cur: &mut [u8], seed: i64) {
+    let idxs = vk_shuffle_indices(cur.len(), seed);
+    for o in 1..cur.len() {
+        let j = idxs[cur.len() - 1 - o];
+        if j < cur.len() {
+            cur.swap(o, j);
+        }
+    }
+}
+
+fn decode_vk_url(raw: &str, user_id: i64) -> Option<String> {
+    if raw.starts_with("http://") || raw.starts_with("https://") {
+        if !raw.contains("audio_api_unavailable") {
+            return Some(raw.to_string());
+        }
+    }
+    let extra = raw.split("?extra=").nth(1)?;
+    let (part1, part2) = extra.split_once('#')?;
+    let mut cur: Vec<u8> = vk_b64_decode(part1).into_bytes();
+    let ops_str = vk_b64_decode(part2);
+    for op_raw in ops_str.split('\x09').rev() {
+        if op_raw.is_empty() {
+            continue;
+        }
+        let mut chars = op_raw.chars();
+        let op = chars.next()?;
+        let arg = chars.as_str();
+        match op {
+            'v' => cur.reverse(),
+            'r' => {
+                let shift = arg.parse::<usize>().unwrap_or(0);
+                let mut doubled = Vec::with_capacity(VK_ALPHA.len() * 2);
+                doubled.extend_from_slice(VK_ALPHA);
+                doubled.extend_from_slice(VK_ALPHA);
+                for b in cur.iter_mut() {
+                    if let Some(idx) = doubled.iter().rposition(|&c| c == *b)
+                        && idx >= shift
+                    {
+                        *b = doubled[idx - shift];
+                    }
+                }
+            }
+            's' => {
+                let seed = arg.parse::<i64>().unwrap_or(0);
+                apply_vk_shuffle(&mut cur, seed);
+            }
+            'i' => {
+                let seed = arg.parse::<i64>().unwrap_or(0) ^ user_id;
+                apply_vk_shuffle(&mut cur, seed);
+            }
+            'x' => {
+                if let Some(key) = arg.bytes().next() {
+                    for b in cur.iter_mut() {
+                        *b ^= key;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let decoded = String::from_utf8(cur).ok()?;
+    if decoded.starts_with("http://") || decoded.starts_with("https://") {
+        Some(decoded)
+    } else {
+        None
+    }
+}
+
+/// Converts a VK HLS playlist URL (`.../hash/index.m3u8`) into a direct MP3 URL (`.../hash.mp3`).
+fn m3u8_to_mp3_url(url: &str) -> Option<String> {
+    let base = url.split('?').next()?;
+    let trimmed = base.strip_suffix("/index.m3u8")?;
+    let (prefix, last) = trimmed.rsplit_once('/')?;
+    if prefix.is_empty() || last.is_empty() {
+        return None;
+    }
+    Some(format!("{prefix}/{last}.mp3"))
+}
+
+fn fetch_vk_audio_url(vk: &VkTrack, cookie: &str, ua: &str, uid: i64) -> Result<String, String> {
+    if !vk.url.is_empty()
+        && let Some(decoded) = decode_vk_url(&vk.url, uid)
+    {
+        return Ok(decoded);
+    }
+
+    let id_param = if !vk.action_hash.is_empty() || !vk.url_hash.is_empty() {
+        format!(
+            "{}_{}_{}_{}",
+            vk.owner_id, vk.id, vk.action_hash, vk.url_hash
+        )
+    } else {
+        format!("{}_{}", vk.owner_id, vk.id)
+    };
+    let form = format!("al=1&act=reload_audio&ids={id_param}");
+    let ag = agent();
+    let resp = ag
+        .post("https://vk.ru/al_audio.php?act=reload_audio")
+        .header("User-Agent", ua)
+        .header("Cookie", cookie)
+        .header("X-Requested-With", "XMLHttpRequest")
+        .header("Content-Type", "application/x-www-form-urlencoded")
+        .header("Origin", "https://vk.ru")
+        .header("Referer", &format!("https://vk.ru/audios{uid}"))
+        .send(form.as_str())
+        .map_err(|e| format!("Ошибка reload_audio VK: {e}"))?;
+    if resp.status().as_u16() >= 400 {
+        return Err(format!("reload_audio HTTP {}", resp.status().as_u16()));
+    }
+    let ct = resp
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+    let bytes = resp
+        .into_body()
+        .read_to_vec()
+        .map_err(|e| format!("Ошибка чтения reload_audio: {e}"))?;
+    let text = decode_vk_body(&bytes, &ct);
+    let json = parse_al_json(&text)?;
+    let raw_url = json
+        .get("payload")
+        .and_then(|p| p.get(1))
+        .and_then(|p| p.get(0))
+        .and_then(|p| p.get(0))
+        .and_then(|p| p.get(2))
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    if raw_url.is_empty() {
+        return Err("VK не вернул URL трека".to_string());
+    }
+    decode_vk_url(raw_url, uid).ok_or_else(|| "Не удалось декодировать URL VK".to_string())
+}
+
+pub fn cached_track_path(vk: &VkTrack) -> Option<PathBuf> {
+    let p = crate::library::music_dir().join(format!("vk_{}_{}.mp3", vk.owner_id, vk.id));
+    if p.exists() && fs::metadata(&p).map(|m| m.len()).unwrap_or(0) > 16_384 {
+        Some(p)
+    } else {
+        None
+    }
+}
+
+fn download_direct_url(url: &str, dest: &std::path::Path, ua: &str) -> Result<(), String> {
+    let ag = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(90)))
+        .http_status_as_error(false)
+        .build()
+        .new_agent();
+    let mut resp = ag
+        .get(url)
+        .header("User-Agent", ua)
+        .header("Referer", "https://vk.ru/")
+        .call()
+        .map_err(|e| format!("Ошибка загрузки VK: {e}"))?;
+    if resp.status().as_u16() >= 400 {
+        return Err(format!("VK CDN HTTP {}", resp.status().as_u16()));
+    }
+    let tmp = dest.with_extension("part");
+    {
+        let mut f = fs::File::create(&tmp).map_err(|e| e.to_string())?;
+        if let Err(e) = std::io::copy(&mut resp.body_mut().as_reader(), &mut f) {
+            let _ = fs::remove_file(&tmp);
+            return Err(format!("Ошибка записи MP3 VK: {e}"));
+        }
+    }
+    let size = fs::metadata(&tmp).map(|m| m.len()).unwrap_or(0);
+    if size < 16_384 {
+        let _ = fs::remove_file(&tmp);
+        return Err("VK вернул пустой файл".to_string());
+    }
+    fs::rename(&tmp, dest).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        e.to_string()
+    })
+}
+
+fn download_direct(vk: &VkTrack, cookie: &str, ua: &str, uid: i64) -> Result<Track, String> {
+    let dir = crate::library::music_dir();
+    let _ = fs::create_dir_all(&dir);
+    let dest = dir.join(format!("vk_{}_{}.mp3", vk.owner_id, vk.id));
+
+    if cached_track_path(vk).is_none() {
+        let url = fetch_vk_audio_url(vk, cookie, ua, uid)?;
+        if url.contains(".m3u8") {
+            let mp3_try = m3u8_to_mp3_url(&url);
+            let direct_ok = mp3_try
+                .as_deref()
+                .is_some_and(|m| download_direct_url(m, &dest, ua).is_ok());
+            if !direct_ok {
+                let ag = agent();
+                let m3u8 = ag
+                    .get(&url)
+                    .header("User-Agent", ua)
+                    .header("Referer", "https://vk.ru/")
+                    .call()
+                    .map_err(|e| format!("Ошибка HLS VK: {e}"))?
+                    .into_body()
+                    .read_to_string()
+                    .map_err(|e| format!("Ошибка чтения HLS VK: {e}"))?;
+                if m3u8.contains("METHOD=AES-128") {
+                    return Err("VK HLS зашифрован (AES-128)".to_string());
+                }
+                let base = url.rsplit_once('/').map(|(b, _)| b).unwrap_or("");
+                let mut segs = Vec::new();
+                for line in m3u8.lines() {
+                    let t = line.trim();
+                    if t.is_empty() || t.starts_with('#') {
+                        continue;
+                    }
+                    let full = if t.starts_with("http://") || t.starts_with("https://") {
+                        t.to_string()
+                    } else {
+                        format!("{base}/{t}")
+                    };
+                    segs.push(full);
+                }
+                if segs.is_empty() {
+                    return Err("Пустой HLS-плейлист VK".to_string());
+                }
+                let tmp = dest.with_extension("part");
+                let mut f = fs::File::create(&tmp).map_err(|e| e.to_string())?;
+                for seg_url in segs {
+                    let mut r = ag
+                        .get(&seg_url)
+                        .header("User-Agent", ua)
+                        .call()
+                        .map_err(|e| format!("Ошибка сегмента VK: {e}"))?;
+                    if let Err(e) = std::io::copy(&mut r.body_mut().as_reader(), &mut f) {
+                        let _ = fs::remove_file(&tmp);
+                        return Err(e.to_string());
+                    }
+                }
+                drop(f);
+                let size = fs::metadata(&tmp).map(|m| m.len()).unwrap_or(0);
+                if size < 16_384 {
+                    let _ = fs::remove_file(&tmp);
+                    return Err("VK HLS файл слишком маленький".to_string());
+                }
+                fs::rename(&tmp, &dest).map_err(|e| {
+                    let _ = fs::remove_file(&tmp);
+                    e.to_string()
+                })?;
+            }
+        } else {
+            download_direct_url(&url, &dest, ua)?;
+        }
+    }
+
+    Ok(Track {
+        path: dest,
+        title: vk.title.clone(),
+        artist: vk.artist.clone(),
+        album: "VK Музыка".to_string(),
+        duration_sec: vk.duration_sec,
+        format: "MP3".to_string(),
+        bitrate_kbps: None,
+        sample_rate: None,
+    })
+}
+
+/// Downloads audio directly from VK Music via `remixsid`; falls back to SC/Hitmo if unavailable/encrypted.
+pub fn resolve_and_download(
+    vk: &VkTrack,
+    cookie: &str,
+    user_agent: &str,
+    uid: i64,
+    source: OnlineSource,
+) -> Result<Track, String> {
+    let ua = if user_agent.trim().is_empty() {
+        VK_UA
+    } else {
+        user_agent.trim()
+    };
+    if !cookie.trim().is_empty() && uid > 0 {
+        match download_direct(vk, cookie.trim(), ua, uid) {
+            Ok(track) => return Ok(track),
+            Err(err) => {
+                eprintln!("AIzbik VK direct fallback ({}_{}): {err}", vk.owner_id, vk.id);
+            }
+        }
+    }
     resolve_meta_track(&vk.artist, &vk.title, vk.duration_sec, source)
 }
