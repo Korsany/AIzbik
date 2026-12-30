@@ -36,7 +36,7 @@ public class MainActivity extends NativeActivity {
     private static native void nativeSetInsets(float topDp, float bottomDp);
     private static native void nativeOnTextChanged(String text);
     private static native void nativeOnTextSubmit();
-    public static native void nativeOnVkCookie(String cookie);
+    public static native void nativeOnVkCookie(String cookie, String userAgent);
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {

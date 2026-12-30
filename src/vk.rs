@@ -6,6 +6,7 @@ use serde_json::Value;
 use std::fs;
 use std::path::PathBuf;
 use std::time::Duration;
+use ureq::ResponseExt;
 
 pub const VK_WEB_URL: &str = "https://vk.ru";
 const VK_UA: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
@@ -40,6 +41,8 @@ pub struct VkPlaylist {
 pub struct VkCache {
     pub user_id: i64,
     pub user_name: String,
+    #[serde(default)]
+    pub user_agent: String,
     pub tracks: Vec<VkTrack>,
     pub playlists: Vec<VkPlaylist>,
 }
@@ -65,16 +68,35 @@ pub fn clear_cache() {
     let _ = fs::remove_file(cache_path());
 }
 
-/// Normalizes a pasted `remixsid` value or full `Cookie:` header into a clean cookie string.
+fn is_cookie_attr(key_low: &str) -> bool {
+    matches!(
+        key_low,
+        "path"
+            | "domain"
+            | "expires"
+            | "max-age"
+            | "samesite"
+            | "secure"
+            | "httponly"
+            | "priority"
+            | "partitioned"
+    )
+}
+
+/// Normalizes a pasted `remixsid` value or full `Cookie:` header into a clean cookie string,
+/// preserving all valid companion cookies (VK checks `remixnsid`, `remixua`, `p`, etc.).
 pub fn extract_cookie(raw: &str) -> Option<String> {
-    let s = raw.trim().trim_start_matches("Cookie:").trim_start_matches("cookie:").trim();
+    let s = raw
+        .trim()
+        .trim_start_matches("Cookie:")
+        .trim_start_matches("cookie:")
+        .trim();
     if s.is_empty() {
         return None;
     }
 
-    // If user pasted a full cookie header (contains '='), keep remixsid + useful companion cookies
     if s.contains("remixsid=") {
-        let mut parts = Vec::new();
+        let mut parts: Vec<(String, String)> = Vec::new();
         let mut has_valid_sid = false;
         for pair in s.split(';') {
             let p = pair.trim();
@@ -83,20 +105,37 @@ pub fn extract_cookie(raw: &str) -> Option<String> {
             };
             let k = k.trim();
             let v = v.trim();
-            if v.is_empty() || v == "DELETED" {
+            if k.is_empty()
+                || v.is_empty()
+                || v == "DELETED"
+                || k.chars().any(|c| c.is_control() || c.is_whitespace())
+                || v.chars().any(|c| c.is_control())
+                || is_cookie_attr(&k.to_ascii_lowercase())
+            {
                 continue;
             }
             if k == "remixsid" {
                 if v.len() >= 16 {
                     has_valid_sid = true;
-                    parts.push(format!("remixsid={v}"));
+                } else {
+                    continue;
                 }
-            } else if matches!(k, "remixnsid" | "p" | "remixlang" | "remixstid" | "remixstlid") {
-                parts.push(format!("{k}={v}"));
+            }
+            if let Some(existing) = parts.iter_mut().find(|(ek, _)| ek == k) {
+                if existing.1.len() < v.len() {
+                    existing.1 = v.to_string();
+                }
+            } else {
+                parts.push((k.to_string(), v.to_string()));
             }
         }
         if has_valid_sid {
-            return Some(parts.join("; "));
+            let joined = parts
+                .into_iter()
+                .map(|(k, v)| format!("{k}={v}"))
+                .collect::<Vec<_>>()
+                .join("; ");
+            return Some(joined);
         }
         return None;
     }
@@ -190,43 +229,159 @@ fn decode_html_entities(s: &str) -> String {
 fn agent() -> ureq::Agent {
     ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(15)))
+        .max_redirects(8)
+        .http_status_as_error(false)
         .build()
         .new_agent()
 }
 
-fn fetch_user_profile(cookie: &str) -> Result<(i64, String), String> {
-    let ag = agent();
-    let resp = ag
-        .get("https://vk.ru/feed")
-        .header("User-Agent", VK_UA)
-        .header("Cookie", cookie)
-        .header("Accept-Language", "ru-RU,ru;q=0.9")
-        .call()
-        .map_err(|e| format!("VK недоступен: {e}"))?;
+fn cookie_meta(cookie: &str) -> (usize, bool) {
+    let mut count = 0usize;
+    let mut has_nsid = false;
+    for pair in cookie.split(';') {
+        let p = pair.trim();
+        if let Some((k, v)) = p.split_once('=') {
+            let k = k.trim();
+            let v = v.trim();
+            if !k.is_empty() && !v.is_empty() {
+                count += 1;
+                if k == "remixnsid" {
+                    has_nsid = true;
+                }
+            }
+        }
+    }
+    (count, has_nsid)
+}
 
-    let ct = resp
-        .headers()
-        .get("content-type")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("")
-        .to_string();
-    let bytes = resp
-        .into_body()
-        .read_to_vec()
-        .map_err(|e| format!("Ошибка чтения ответа VK: {e}"))?;
-    let html = decode_vk_body(&bytes, &ct);
+fn short_uri(uri: &str) -> String {
+    let no_scheme = uri
+        .strip_prefix("https://")
+        .or_else(|| uri.strip_prefix("http://"))
+        .unwrap_or(uri);
+    no_scheme.split('?').next().unwrap_or(no_scheme).to_string()
+}
 
-    let uid = find_first_i64(&html, &["/audios", "\"uid\":", "vk.id=", "\"user_id\":", "id: "])
-        .filter(|&id| id > 0)
-        .ok_or_else(|| "Сессия VK недействительна или истекла — войди заново".to_string())?;
+fn extract_user_id(html: &str) -> Option<i64> {
+    if let Some(id) = find_first_i64(
+        html,
+        &[
+            "\"viewer_id\":",
+            "\"user_id\":",
+            "\"userId\":",
+            "\"uid\":",
+            "vk.id=",
+            "vk.id = ",
+            "data-uid=\"",
+            "data-user-id=\"",
+            "/audios",
+            "id: ",
+        ],
+    ) {
+        return Some(id);
+    }
+    // Mobile/SPA JSON often embeds `"vk":{"id":12345` or `"profile":{"id":12345`
+    for prefix in ["\"vk\":{\"id\":", "\"profile\":{\"id\":", "\"me\":{\"id\":"] {
+        if let Some(pos) = html.find(prefix) {
+            let after = &html[pos + prefix.len()..];
+            let digits: String = after
+                .chars()
+                .skip_while(|c| c.is_whitespace())
+                .take_while(|c| c.is_ascii_digit())
+                .collect();
+            if digits.len() >= 4
+                && let Ok(v) = digits.parse::<i64>()
+                && v > 0
+            {
+                return Some(v);
+            }
+        }
+    }
+    None
+}
 
-    let name = find_between(&html, "class=\"top_profile_name\">", "<")
-        .or_else(|| find_between(&html, "\"name\":\"", "\""))
+fn extract_user_name(html: &str, uid: i64) -> String {
+    find_between(html, "class=\"top_profile_name\">", "<")
+        .or_else(|| find_between(html, "class=\"ip_user_link\">", "<"))
+        .or_else(|| find_between(html, "\"first_name\":\"", "\""))
+        .or_else(|| find_between(html, "\"name\":\"", "\""))
         .map(|s| decode_html_entities(s.trim()))
         .filter(|s| !s.is_empty() && s.len() < 64)
-        .unwrap_or_else(|| format!("VK id{uid}"));
+        .unwrap_or_else(|| format!("VK id{uid}"))
+}
 
-    Ok((uid, name))
+fn fetch_user_profile(cookie: &str, ua: &str) -> Result<(i64, String), String> {
+    let ag = agent();
+    let urls = [
+        ("feed", "https://vk.ru/feed"),
+        ("m.feed", "https://m.vk.ru/feed"),
+        ("m.audio", "https://m.vk.ru/audio"),
+        ("audio", "https://vk.ru/audio"),
+    ];
+    let mut diag = Vec::new();
+    let mut network_err = None;
+
+    for (tag, url) in urls {
+        let resp = match ag
+            .get(url)
+            .header("User-Agent", ua)
+            .header("Cookie", cookie)
+            .header(
+                "Accept",
+                "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            )
+            .header("Accept-Language", "ru-RU,ru;q=0.9,en;q=0.7")
+            .call()
+        {
+            Ok(r) => r,
+            Err(e) => {
+                diag.push(format!("{tag}:err"));
+                network_err = Some(e.to_string());
+                continue;
+            }
+        };
+
+        let status = resp.status().as_u16();
+        let final_uri = short_uri(&resp.get_uri().to_string());
+        let ct = resp
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_string();
+        let bytes = match resp.into_body().read_to_vec() {
+            Ok(b) => b,
+            Err(_) => {
+                diag.push(format!("{tag}:{status}:read_err"));
+                continue;
+            }
+        };
+        let html = decode_vk_body(&bytes, &ct);
+        let on_login = final_uri.contains("login.vk.")
+            || final_uri.contains("id.vk.")
+            || final_uri.contains("oauth.vk.")
+            || final_uri.contains("/login");
+
+        if status == 200 && !on_login {
+            if let Some(uid) = extract_user_id(&html) {
+                let name = extract_user_name(&html, uid);
+                return Ok((uid, name));
+            }
+        }
+        diag.push(format!("{tag}:{status} {final_uri} {}B", bytes.len()));
+    }
+
+    let (count, has_nsid) = cookie_meta(cookie);
+    if diag.iter().all(|d| d.ends_with(":err"))
+        && let Some(e) = network_err
+    {
+        return Err(format!("VK недоступен: {e}"));
+    }
+    Err(format!(
+        "Сессия VK не подтверждена (c={count}, nsid={}; {})",
+        u8::from(has_nsid),
+        diag.join("; ")
+    ))
 }
 
 fn find_first_i64(hay: &str, markers: &[&str]) -> Option<i64> {
@@ -287,6 +442,7 @@ fn parse_audio_tuple(item: &Value) -> Option<VkTrack> {
 
 fn fetch_al_section(
     cookie: &str,
+    ua: &str,
     owner_id: i64,
     playlist_id: i64,
     access_hash: &str,
@@ -302,7 +458,7 @@ fn fetch_al_section(
         );
         let resp = ag
             .post("https://vk.ru/al_audio.php?act=load_section")
-            .header("User-Agent", VK_UA)
+            .header("User-Agent", ua)
             .header("Cookie", cookie)
             .header("X-Requested-With", "XMLHttpRequest")
             .header("Content-Type", "application/x-www-form-urlencoded")
@@ -311,6 +467,7 @@ fn fetch_al_section(
             .send(form.as_str())
             .map_err(|e| format!("Ошибка запроса к VK: {e}"))?;
 
+        let status = resp.status().as_u16();
         let ct = resp
             .headers()
             .get("content-type")
@@ -321,6 +478,9 @@ fn fetch_al_section(
             .into_body()
             .read_to_vec()
             .map_err(|e| format!("Ошибка чтения списка VK: {e}"))?;
+        if status >= 400 {
+            return Err(format!("al_audio HTTP {status}"));
+        }
         let text = decode_vk_body(&bytes, &ct);
         let json = parse_al_json(&text)?;
 
@@ -366,46 +526,82 @@ fn fetch_al_section(
     Ok(tracks)
 }
 
-/// Fallback parser for `https://m.vk.ru/audio` (UTF-8 mobile HTML).
-fn fetch_mobile_html_tracks(cookie: &str) -> Result<Vec<VkTrack>, String> {
-    let ag = agent();
-    let resp = ag
-        .get("https://m.vk.ru/audio")
-        .header("User-Agent", VK_UA)
-        .header("Cookie", cookie)
-        .header("Accept-Language", "ru-RU,ru;q=0.9")
-        .call()
-        .map_err(|e| format!("Ошибка m.vk.ru: {e}"))?;
-    let html = resp
-        .into_body()
-        .read_to_string()
-        .map_err(|e| format!("Ошибка чтения m.vk.ru: {e}"))?;
-
+fn parse_data_audio_attrs(html: &str) -> Vec<VkTrack> {
     let mut out = Vec::new();
-    let needle = "data-audio=\"";
-    let mut rest = html.as_str();
-    while let Some(pos) = rest.find(needle) {
-        let after = &rest[pos + needle.len()..];
-        let Some(end) = after.find('"') else {
-            break;
-        };
-        let raw_attr = decode_html_entities(&after[..end]);
-        if let Ok(val) = serde_json::from_str::<Value>(&raw_attr)
-            && let Some(vt) = parse_audio_tuple(&val)
-        {
-            out.push(vt);
+    for (needle, quote) in [("data-audio=\"", '"'), ("data-audio='", '\'')] {
+        let mut rest = html;
+        while let Some(pos) = rest.find(needle) {
+            let after = &rest[pos + needle.len()..];
+            let Some(end) = after.find(quote) else {
+                break;
+            };
+            let raw_attr = decode_html_entities(&after[..end]);
+            if let Ok(val) = serde_json::from_str::<Value>(&raw_attr)
+                && let Some(vt) = parse_audio_tuple(&val)
+            {
+                out.push(vt);
+            }
+            rest = &after[end + 1..];
         }
-        rest = &after[end + 1..];
     }
-    Ok(out)
+    out
 }
 
-fn fetch_playlists_meta(cookie: &str, uid: i64) -> Vec<(i64, i64, String, String)> {
+/// Fallback parser for `m.vk.ru/audios{uid}` and `m.vk.ru/audio` (UTF-8 mobile HTML).
+fn fetch_mobile_html_tracks(cookie: &str, ua: &str, uid: i64) -> Result<Vec<VkTrack>, String> {
+    let ag = agent();
+    let urls = [
+        format!("https://m.vk.ru/audios{uid}"),
+        "https://m.vk.ru/audio".to_string(),
+    ];
+    let mut last_err = None;
+    for url in urls {
+        let resp = match ag
+            .get(&url)
+            .header("User-Agent", ua)
+            .header("Cookie", cookie)
+            .header("Accept-Language", "ru-RU,ru;q=0.9")
+            .call()
+        {
+            Ok(r) => r,
+            Err(e) => {
+                last_err = Some(format!("Ошибка m.vk.ru: {e}"));
+                continue;
+            }
+        };
+        let status = resp.status().as_u16();
+        let ct = resp
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_string();
+        let Ok(bytes) = resp.into_body().read_to_vec() else {
+            last_err = Some("Ошибка чтения m.vk.ru".to_string());
+            continue;
+        };
+        if status >= 400 {
+            last_err = Some(format!("m.vk.ru HTTP {status}"));
+            continue;
+        }
+        let html = decode_vk_body(&bytes, &ct);
+        let parsed = parse_data_audio_attrs(&html);
+        if !parsed.is_empty() {
+            return Ok(parsed);
+        }
+    }
+    if let Some(e) = last_err {
+        return Err(e);
+    }
+    Ok(Vec::new())
+}
+
+fn fetch_playlists_meta(cookie: &str, ua: &str, uid: i64) -> Vec<(i64, i64, String, String)> {
     let ag = agent();
     let url = format!("https://vk.ru/audios{uid}?section=playlists");
     let Ok(resp) = ag
         .get(&url)
-        .header("User-Agent", VK_UA)
+        .header("User-Agent", ua)
         .header("Cookie", cookie)
         .call()
     else {
@@ -473,18 +669,23 @@ fn fetch_playlists_meta(cookie: &str, uid: i64) -> Vec<(i64, i64, String, String
 }
 
 /// Validates `remixsid` cookie and fetches user's saved music & playlists (no Kate Mobile API quota!).
-pub fn sync_account(cookie: &str) -> Result<VkCache, String> {
-    let (uid, user_name) = fetch_user_profile(cookie)?;
+pub fn sync_account(cookie: &str, user_agent: &str) -> Result<VkCache, String> {
+    let ua = if user_agent.trim().is_empty() {
+        VK_UA
+    } else {
+        user_agent.trim()
+    };
+    let (uid, user_name) = fetch_user_profile(cookie, ua)?;
 
-    let mut tracks = fetch_al_section(cookie, uid, -1, "", 1000).unwrap_or_default();
+    let mut tracks = fetch_al_section(cookie, ua, uid, -1, "", 1000).unwrap_or_default();
     if tracks.is_empty() {
-        tracks = fetch_mobile_html_tracks(cookie)?;
+        tracks = fetch_mobile_html_tracks(cookie, ua, uid).unwrap_or_default();
     }
 
     let mut playlists = Vec::new();
-    for (owner_id, pid, hash, title) in fetch_playlists_meta(cookie, uid) {
+    for (owner_id, pid, hash, title) in fetch_playlists_meta(cookie, ua, uid) {
         std::thread::sleep(Duration::from_millis(200));
-        if let Ok(pl_tracks) = fetch_al_section(cookie, owner_id, pid, &hash, 400)
+        if let Ok(pl_tracks) = fetch_al_section(cookie, ua, owner_id, pid, &hash, 400)
             && !pl_tracks.is_empty()
         {
             let count = pl_tracks.len();
@@ -500,12 +701,15 @@ pub fn sync_account(cookie: &str) -> Result<VkCache, String> {
     }
 
     if tracks.is_empty() && playlists.is_empty() {
-        return Err("Не удалось прочитать треки из VK — проверь куку remixsid".to_string());
+        return Err(format!(
+            "Вход выполнен (id{uid}), но треки не найдены — открой раздел музыки в VK или повтори вход"
+        ));
     }
 
     let cache = VkCache {
         user_id: uid,
         user_name,
+        user_agent: ua.to_string(),
         tracks,
         playlists,
     };

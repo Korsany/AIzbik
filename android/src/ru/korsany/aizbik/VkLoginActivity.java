@@ -15,18 +15,22 @@ import android.webkit.WebViewClient;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+import java.util.LinkedHashMap;
+import java.util.Map;
 
 public class VkLoginActivity extends Activity {
     private WebView webView;
     private boolean done = false;
+    private long firstSidAtMs = 0L;
+    private String lastUrl = "";
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable pollCookie = new Runnable() {
         @Override
         public void run() {
             if (!done) {
-                checkCookie();
+                checkCookie(false);
                 if (!done) {
-                    handler.postDelayed(this, 700);
+                    handler.postDelayed(this, 600);
                 }
             }
         }
@@ -61,7 +65,7 @@ public class VkLoginActivity extends Activity {
         closeBtn.setTextColor(Color.WHITE);
         closeBtn.setBackgroundColor(Color.parseColor("#333333"));
         closeBtn.setOnClickListener(v -> {
-            checkCookie();
+            checkCookie(true);
             if (!done) finish();
         });
         bar.addView(closeBtn);
@@ -86,13 +90,15 @@ public class VkLoginActivity extends Activity {
             @Override
             public void onPageFinished(WebView view, String url) {
                 super.onPageFinished(view, url);
-                checkCookie();
+                if (url != null) lastUrl = url;
+                checkCookie(false);
             }
 
             @Override
             public void doUpdateVisitedHistory(WebView view, String url, boolean isReload) {
                 super.doUpdateVisitedHistory(view, url, isReload);
-                checkCookie();
+                if (url != null) lastUrl = url;
+                checkCookie(false);
             }
         });
 
@@ -105,32 +111,85 @@ public class VkLoginActivity extends Activity {
         handler.postDelayed(pollCookie, 1200);
     }
 
-    private void checkCookie() {
-        if (done) return;
-        CookieManager cm = CookieManager.getInstance();
+    private boolean isLoginUrl(String url) {
+        if (url == null || url.isEmpty()) return true;
+        String low = url.toLowerCase();
+        return low.contains("login.vk.")
+            || low.contains("id.vk.")
+            || low.contains("oauth.vk.")
+            || low.contains("/login")
+            || low.contains("/auth")
+            || low.contains("/challenge")
+            || low.contains("act=slogin");
+    }
+
+    private String mergeCookies(CookieManager cm) {
         String[] origins = new String[] {
             "https://vk.ru", "https://m.vk.ru", "https://vk.com", "https://m.vk.com"
         };
+        Map<String, String> map = new LinkedHashMap<>();
         for (String origin : origins) {
             String cookies = cm.getCookie(origin);
-            if (cookies != null && hasValidRemixSid(cookies)) {
-                done = true;
-                handler.removeCallbacksAndMessages(null);
-                cm.flush();
-                MainActivity.nativeOnVkCookie(cookies);
-                finish();
+            if (cookies == null || cookies.isEmpty()) continue;
+            for (String pair : cookies.split(";")) {
+                int eq = pair.indexOf('=');
+                if (eq <= 0) continue;
+                String k = pair.substring(0, eq).trim();
+                String v = pair.substring(eq + 1).trim();
+                if (k.isEmpty() || v.isEmpty() || "DELETED".equals(v)) continue;
+                if (!map.containsKey(k)) {
+                    map.put(k, v);
+                }
+            }
+        }
+        StringBuilder sb = new StringBuilder();
+        for (Map.Entry<String, String> e : map.entrySet()) {
+            if (sb.length() > 0) sb.append("; ");
+            sb.append(e.getKey()).append('=').append(e.getValue());
+        }
+        return sb.toString();
+    }
+
+    private void checkCookie(boolean force) {
+        if (done) return;
+        if (webView != null && webView.getUrl() != null) {
+            lastUrl = webView.getUrl();
+        }
+        CookieManager cm = CookieManager.getInstance();
+        String merged = mergeCookies(cm);
+        if (!hasCookieMinLen(merged, "remixsid", 16)) {
+            firstSidAtMs = 0L;
+            return;
+        }
+        long now = android.os.SystemClock.elapsedRealtime();
+        if (firstSidAtMs == 0L) {
+            firstSidAtMs = now;
+        }
+        if (!force) {
+            if (isLoginUrl(lastUrl)) {
+                return;
+            }
+            long waited = now - firstSidAtMs;
+            boolean hasNsid = hasCookieMinLen(merged, "remixnsid", 4);
+            if (hasNsid ? waited < 600L : waited < 1800L) {
                 return;
             }
         }
+        done = true;
+        handler.removeCallbacksAndMessages(null);
+        cm.flush();
+        String ua = webView != null ? webView.getSettings().getUserAgentString() : "";
+        MainActivity.nativeOnVkCookie(merged, ua != null ? ua : "");
+        finish();
     }
 
-    private boolean hasValidRemixSid(String cookies) {
-        String[] pairs = cookies.split(";");
-        for (String pair : pairs) {
+    private boolean hasCookieMinLen(String cookies, String name, int minLen) {
+        String prefix = name + "=";
+        for (String pair : cookies.split(";")) {
             String p = pair.trim();
-            if (p.startsWith("remixsid=")) {
-                String val = p.substring("remixsid=".length()).trim();
-                if (!val.isEmpty() && !"DELETED".equals(val) && val.length() >= 16) {
+            if (p.startsWith(prefix)) {
+                String val = p.substring(prefix.length()).trim();
+                if (!val.isEmpty() && !"DELETED".equals(val) && val.length() >= minLen) {
                     return true;
                 }
             }

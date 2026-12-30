@@ -246,7 +246,7 @@ impl AIzbikApp {
         app
     }
 
-    fn start_vk_sync(&mut self, raw_or_token: String) {
+    fn start_vk_sync(&mut self, raw_or_token: String, user_agent: Option<String>) {
         if self.vk_syncing {
             return;
         }
@@ -254,11 +254,14 @@ impl AIzbikApp {
             self.vk_error = Some("Не нашёл remixsid в вставленном тексте".to_string());
             return;
         };
+        let ua = user_agent
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| self.vk_cache.user_agent.clone());
         self.vk_syncing = true;
         self.vk_error = None;
         let tx = self.bg_tx.clone();
         thread::spawn(move || {
-            let result = crate::vk::sync_account(&token);
+            let result = crate::vk::sync_account(&token, &ua);
             let _ = tx.send(BgResult::VkSynced { token, result });
         });
     }
@@ -1333,11 +1336,11 @@ impl AIzbikApp {
             self.start_update_install();
         }
         if let Some(raw) = a.vk_connect {
-            self.start_vk_sync(raw);
+            self.start_vk_sync(raw, None);
         }
         if a.vk_sync {
             if let Some(tok) = self.cfg.vk_token.clone() {
-                self.start_vk_sync(tok);
+                self.start_vk_sync(tok, None);
             }
         }
         if a.vk_logout {
@@ -1460,8 +1463,8 @@ impl eframe::App for AIzbikApp {
 
         #[cfg(target_os = "android")]
         {
-            if let Some(cookie) = crate::android::take_vk_cookie() {
-                self.start_vk_sync(cookie);
+            if let Some((cookie, ua)) = crate::android::take_vk_session() {
+                self.start_vk_sync(cookie, Some(ua));
             }
             let native_ppp = ctx.input(|i| i.viewport().native_pixels_per_point).unwrap_or(ctx.pixels_per_point());
             let snapped = native_ppp.round().clamp(1.0, 4.0);
@@ -1531,7 +1534,7 @@ impl eframe::App for AIzbikApp {
                     AppView::Settings => {
                         let raw = self.vk_token_input.trim().to_string();
                         if !raw.is_empty() {
-                            self.start_vk_sync(raw);
+                            self.start_vk_sync(raw, None);
                         }
                     }
                     _ => {}
