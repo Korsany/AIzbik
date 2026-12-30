@@ -250,11 +250,12 @@ impl AIzbikApp {
         if self.vk_syncing {
             return;
         }
-        let Some(token) = crate::vk::extract_cookie(&raw_or_token) else {
-            self.vk_error = Some("Не нашёл remixsid в вставленном тексте".to_string());
+        let Some((token, parsed_ua)) = crate::vk::extract_session(&raw_or_token) else {
+            self.vk_error = Some("Не нашёл remixsid (вставь cURL или Cookie)".to_string());
             return;
         };
         let ua = user_agent
+            .or(parsed_ua)
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| self.vk_cache.user_agent.clone());
         self.vk_syncing = true;
@@ -1766,18 +1767,25 @@ impl eframe::App for AIzbikApp {
                 if let Some((msg, at)) = self.toast.as_ref() {
                     if at.elapsed() < Duration::from_secs(2) {
                         let f = font_reg(12.5);
-                        let g = ui.painter().layout_no_wrap(msg.clone(), f.clone(), Color32::WHITE);
+                        let max_w = (outer_rect.width() - 56.0).max(160.0);
+                        let g = ui.painter().layout(msg.clone(), f, Color32::WHITE, max_w);
                         let r = egui::Rect::from_center_size(
-                            pos2(outer_rect.center().x, outer_rect.bottom() - 82.0),
-                            vec2(g.size().x + 28.0, 32.0),
+                            pos2(
+                                outer_rect.center().x,
+                                outer_rect.bottom() - 82.0 - (g.size().y - 16.0).max(0.0) * 0.5,
+                            ),
+                            vec2(g.size().x + 28.0, (g.size().y + 16.0).max(32.0)),
                         );
                         ui.painter().rect_filled(
                             r,
                             CornerRadius::same(16),
                             with_alpha(Color32::BLACK, 0.84),
                         );
-                        ui.painter()
-                            .text(r.center(), Align2::CENTER_CENTER, msg, f, Color32::WHITE);
+                        let text_pos = pos2(
+                            r.center().x - g.size().x * 0.5,
+                            r.center().y - g.size().y * 0.5,
+                        );
+                        ui.painter().galley(text_pos, g, Color32::WHITE);
                         ctx.request_repaint_after(Duration::from_millis(120));
                     } else {
                         self.toast = None;

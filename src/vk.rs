@@ -83,6 +83,126 @@ fn is_cookie_attr(key_low: &str) -> bool {
     )
 }
 
+fn strip_shell_quotes(s: &str) -> String {
+    let t = s.trim();
+    if let Some(inner) = t.strip_prefix("$'").and_then(|x| x.strip_suffix('\'')) {
+        return inner
+            .replace("\\'", "'")
+            .replace("\\\"", "\"")
+            .replace("\\\\", "\\");
+    }
+    if let Some(inner) = t.strip_prefix('\'').and_then(|x| x.strip_suffix('\'')) {
+        return inner.replace("'\\''", "'");
+    }
+    if let Some(inner) = t.strip_prefix('"').and_then(|x| x.strip_suffix('"')) {
+        return inner.replace("\\\"", "\"").replace("\\\\", "\\");
+    }
+    t.to_string()
+}
+
+/// Tokenizes a pasted `Copy as cURL` command (supports POSIX `'...'`, `$'...'`, `"..."`, and `\r\n` line continuations).
+fn parse_curl_headers(raw: &str) -> (Option<String>, Option<String>) {
+    let normalized = raw.replace("\\\r\n", " ").replace("\\\n", " ").replace("^\n", " ");
+    let chars: Vec<char> = normalized.chars().collect();
+    let mut tokens = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        while i < chars.len() && chars[i].is_whitespace() {
+            i += 1;
+        }
+        if i >= chars.len() {
+            break;
+        }
+        let mut tok = String::new();
+        while i < chars.len() && !chars[i].is_whitespace() {
+            if chars[i] == '$' && i + 1 < chars.len() && chars[i + 1] == '\'' {
+                tok.push('$');
+                tok.push('\'');
+                i += 2;
+                while i < chars.len() {
+                    let c = chars[i];
+                    tok.push(c);
+                    i += 1;
+                    if c == '\\' && i < chars.len() {
+                        tok.push(chars[i]);
+                        i += 1;
+                    } else if c == '\'' {
+                        break;
+                    }
+                }
+            } else if chars[i] == '\'' || chars[i] == '"' {
+                let q = chars[i];
+                tok.push(q);
+                i += 1;
+                while i < chars.len() {
+                    let c = chars[i];
+                    tok.push(c);
+                    i += 1;
+                    if q == '"' && c == '\\' && i < chars.len() {
+                        tok.push(chars[i]);
+                        i += 1;
+                    } else if c == q {
+                        break;
+                    }
+                }
+            } else {
+                tok.push(chars[i]);
+                i += 1;
+            }
+        }
+        tokens.push(strip_shell_quotes(&tok));
+    }
+
+    let mut cookie = None;
+    let mut ua = None;
+    let mut idx = 0;
+    while idx < tokens.len() {
+        let t = tokens[idx].as_str();
+        if (t == "-H" || t == "--header") && idx + 1 < tokens.len() {
+            let h = &tokens[idx + 1];
+            if let Some((k, v)) = h.split_once(':') {
+                let kl = k.trim().to_ascii_lowercase();
+                if kl == "cookie" {
+                    cookie = Some(v.trim().to_string());
+                } else if kl == "user-agent" {
+                    ua = Some(v.trim().to_string());
+                }
+            }
+            idx += 2;
+            continue;
+        }
+        if (t == "-b" || t == "--cookie") && idx + 1 < tokens.len() {
+            cookie = Some(tokens[idx + 1].trim().to_string());
+            idx += 2;
+            continue;
+        }
+        if (t == "-A" || t == "--user-agent") && idx + 1 < tokens.len() {
+            ua = Some(tokens[idx + 1].trim().to_string());
+            idx += 2;
+            continue;
+        }
+        idx += 1;
+    }
+    (cookie, ua)
+}
+
+/// Extracts `(cookie_header, optional_user_agent)` from a `Copy as cURL` command,
+/// full `Cookie:` header, or plain `remixsid` value.
+pub fn extract_session(raw: &str) -> Option<(String, Option<String>)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.starts_with("curl ") || trimmed.starts_with("curl\n") || trimmed.starts_with("curl\r") {
+        let (cookie_opt, ua_opt) = parse_curl_headers(trimmed);
+        let cookie_raw = cookie_opt?;
+        let cookie = extract_cookie(&cookie_raw)?;
+        let ua = ua_opt.filter(|s| !s.is_empty());
+        return Some((cookie, ua));
+    }
+    extract_cookie(trimmed).map(|c| (c, None))
+}
+
 /// Normalizes a pasted `remixsid` value or full `Cookie:` header into a clean cookie string,
 /// preserving all valid companion cookies (VK checks `remixnsid`, `remixua`, `p`, etc.).
 pub fn extract_cookie(raw: &str) -> Option<String> {
@@ -330,7 +450,12 @@ fn fetch_user_profile(cookie: &str, ua: &str) -> Result<(i64, String), String> {
                 "Accept",
                 "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
             )
-            .header("Accept-Language", "ru-RU,ru;q=0.9,en;q=0.7")
+            .header("Accept-Language", "ru-RU,ru;q=0.9,en-US;q=0.8,en;q=0.7")
+            .header("Upgrade-Insecure-Requests", "1")
+            .header("Sec-Fetch-Dest", "document")
+            .header("Sec-Fetch-Mode", "navigate")
+            .header("Sec-Fetch-Site", "none")
+            .header("Sec-Fetch-User", "?1")
             .call()
         {
             Ok(r) => r,
@@ -668,14 +793,32 @@ fn fetch_playlists_meta(cookie: &str, ua: &str, uid: i64) -> Vec<(i64, i64, Stri
     out
 }
 
+const FALLBACK_UAS: &[&str] = &[
+    VK_UA,
+    "Mozilla/5.0 (X11; Linux x86_64; rv:136.0) Gecko/20100101 Firefox/136.0",
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+];
+
 /// Validates `remixsid` cookie and fetches user's saved music & playlists (no Kate Mobile API quota!).
 pub fn sync_account(cookie: &str, user_agent: &str) -> Result<VkCache, String> {
-    let ua = if user_agent.trim().is_empty() {
-        VK_UA
+    let trimmed_ua = user_agent.trim();
+    let (ua, uid, user_name) = if !trimmed_ua.is_empty() {
+        let (uid, name) = fetch_user_profile(cookie, trimmed_ua)?;
+        (trimmed_ua, uid, name)
     } else {
-        user_agent.trim()
+        let mut last_err = String::new();
+        let mut found = None;
+        for &cand in FALLBACK_UAS {
+            match fetch_user_profile(cookie, cand) {
+                Ok((uid, name)) => {
+                    found = Some((cand, uid, name));
+                    break;
+                }
+                Err(e) => last_err = e,
+            }
+        }
+        found.ok_or(last_err)?
     };
-    let (uid, user_name) = fetch_user_profile(cookie, ua)?;
 
     let mut tracks = fetch_al_section(cookie, ua, uid, -1, "", 1000).unwrap_or_default();
     if tracks.is_empty() {

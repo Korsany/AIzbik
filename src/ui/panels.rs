@@ -1904,7 +1904,7 @@ fn render_settings(
                     {
                         ui.label(
                             RichText::new(
-                                "1. Открой vk.ru и войди в аккаунт.\n2. F12 → Application → Cookies → скопируй значение remixsid и вставь ниже.",
+                                "1. Открой vk.ru/feed и войди в аккаунт.\n2. F12 → Сеть → вкладка HTML → нажми F5.\n3. ПКМ по запросу feed (именно vk.ru) → Копировать → как cURL (или заголовок Cookie).",
                             )
                             .font(font_reg(12.0))
                             .color(pal.text_2),
@@ -1923,7 +1923,7 @@ fn render_settings(
                         let (_, submit) = styled_text_input(
                             ui,
                             st.vk_token_input,
-                            "Вставь remixsid или Cookie...",
+                            "Вставь cURL или заголовок Cookie...",
                             false,
                             w,
                             36.0,
