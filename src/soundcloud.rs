@@ -152,6 +152,10 @@ struct RawTrack {
     #[serde(default)]
     duration: u64,
     #[serde(default)]
+    full_duration: u64,
+    #[serde(default)]
+    policy: String,
+    #[serde(default)]
     artwork_url: Option<String>,
     #[serde(default)]
     track_authorization: String,
@@ -178,6 +182,8 @@ struct RawMedia {
 #[derive(Deserialize)]
 struct RawTranscoding {
     url: String,
+    #[serde(default)]
+    snipped: bool,
     format: RawFormat,
 }
 
@@ -226,26 +232,34 @@ fn search_with_cid(query: &str, cid: &str) -> Result<Vec<ScTrack>, String> {
 
     let mut out = Vec::new();
     for raw in parsed.collection {
+        // Skip SoundCloud Go+ 30-second preview clips
+        if raw.policy.eq_ignore_ascii_case("SNIP")
+            || raw.policy.eq_ignore_ascii_case("BLOCK")
+            || raw.duration < 35_000
+            || (raw.full_duration > 0 && raw.duration.saturating_add(10_000) < raw.full_duration)
+        {
+            continue;
+        }
         let Some(media) = raw.media else {
             continue;
         };
+        let full_transcodings: Vec<&RawTranscoding> =
+            media.transcodings.iter().filter(|t| !t.snipped).collect();
         // Prefer progressive MP3, then HLS AAC/MP4, then HLS MP3
-        let chosen = media
-            .transcodings
+        let chosen = full_transcodings
             .iter()
             .find(|t| t.format.protocol == "progressive")
             .or_else(|| {
-                media
-                    .transcodings
+                full_transcodings
                     .iter()
                     .find(|t| t.format.protocol == "hls" && t.format.mime_type.contains("mp4"))
             })
             .or_else(|| {
-                media
-                    .transcodings
+                full_transcodings
                     .iter()
                     .find(|t| t.format.protocol == "hls" && t.format.mime_type.contains("mpeg"))
-            });
+            })
+            .copied();
         let Some(tr) = chosen else {
             continue;
         };

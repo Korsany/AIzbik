@@ -249,7 +249,7 @@ impl AudioEngine {
     pub fn check_and_recover_stream(&mut self) {
         let need = self.shared.stream_error.load(Ordering::Acquire)
             || (self._stream.is_none() && self.shared.playing.load(Ordering::Relaxed));
-        if !need || self.last_recover.elapsed() < Duration::from_millis(1200) {
+        if !need || self.last_recover.elapsed() < Duration::from_millis(2500) {
             return;
         }
         self.last_recover = std::time::Instant::now();
@@ -553,12 +553,16 @@ fn open_track(path: &Path) -> Result<ActiveTrack, String> {
 fn decoder_loop(cmd_rx: Receiver<AudioCmd>, event_tx: Sender<AudioEvent>, shared: Arc<SharedState>) {
     let mut active: Option<ActiveTrack> = None;
     let mut pending_ended: Option<(PathBuf, u64)> = None;
+    let mut err_streak: u32 = 0;
 
     loop {
         // Drain commands first
         let mut got_cmd = false;
         while let Ok(cmd) = cmd_rx.try_recv() {
             got_cmd = true;
+            if matches!(cmd, AudioCmd::Load { .. } | AudioCmd::Seek(_) | AudioCmd::Stop) {
+                err_streak = 0;
+            }
             handle_cmd(cmd, &mut active, &mut pending_ended, &event_tx, &shared);
         }
 
@@ -592,6 +596,7 @@ fn decoder_loop(cmd_rx: Receiver<AudioCmd>, event_tx: Sender<AudioEvent>, shared
                         }
                         match track.decoder.decode(&packet) {
                             Ok(audio_buf) => {
+                                err_streak = 0;
                                 let spec = *audio_buf.spec();
                                 let channels = spec.channels.count().max(1);
                                 let frames = audio_buf.frames();
@@ -620,10 +625,16 @@ fn decoder_loop(cmd_rx: Receiver<AudioCmd>, event_tx: Sender<AudioEvent>, shared
                                 decoded_work = true;
                             }
                             Err(SymphError::DecodeError(_)) => {
-                                decoded_work = true;
+                                err_streak = err_streak.saturating_add(1);
+                                decoded_work = err_streak < 32;
                             }
                             Err(_) => {
-                                track.eof_sent = true;
+                                err_streak = err_streak.saturating_add(1);
+                                if err_streak >= 12 {
+                                    track.eof_sent = true;
+                                } else {
+                                    decoded_work = true;
+                                }
                             }
                         }
                     }
@@ -632,7 +643,8 @@ fn decoder_loop(cmd_rx: Receiver<AudioCmd>, event_tx: Sender<AudioEvent>, shared
                         decoded_work = true;
                     }
                     Err(SymphError::DecodeError(_)) => {
-                        decoded_work = true;
+                        err_streak = err_streak.saturating_add(1);
+                        decoded_work = err_streak < 32;
                     }
                     Err(SymphError::IoError(err))
                         if err.kind() == std::io::ErrorKind::UnexpectedEof =>
@@ -644,11 +656,17 @@ fn decoder_loop(cmd_rx: Receiver<AudioCmd>, event_tx: Sender<AudioEvent>, shared
                         pending_ended = Some((track.path.clone(), track.generation));
                     }
                     Err(_) => {
-                        track.eof_sent = true;
-                        if let Ok(mut buf) = shared.buffer.lock() {
-                            buf.eof = true;
+                        err_streak = err_streak.saturating_add(1);
+                        if err_streak >= 10 {
+                            track.eof_sent = true;
+                            if let Ok(mut buf) = shared.buffer.lock() {
+                                buf.eof = true;
+                            }
+                            pending_ended = Some((track.path.clone(), track.generation));
+                        } else {
+                            thread::sleep(Duration::from_millis(5));
+                            decoded_work = true;
                         }
-                        pending_ended = Some((track.path.clone(), track.generation));
                     }
                 }
             }

@@ -936,6 +936,9 @@ fn score_candidate(vk: &VkTrack, cand: &ScTrack) -> f32 {
     let mut score = title_sim * 2.2 + artist_sim * 1.4 + full_sim * 1.2;
 
     if vk.duration_sec > 0 && cand.duration_sec > 0 {
+        if vk.duration_sec >= 60 && cand.duration_sec <= 35 {
+            return -10.0;
+        }
         let diff = vk.duration_sec.abs_diff(cand.duration_sec);
         if diff <= 4 {
             score += 1.2;

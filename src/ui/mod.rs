@@ -978,10 +978,17 @@ impl AIzbikApp {
             self.audio.send(AudioCmd::Seek(0.0));
             return;
         }
-        if let Some(prev) = self.history.pop()
+        if self.ym_wave_active {
+            match self.ym_wave_idx {
+                Some(i) if i > 0 => self.play_wave_at(i - 1, false),
+                _ => self.audio.send(AudioCmd::Seek(0.0)),
+            }
+            return;
+        }
+        if self.cfg.shuffle
+            && let Some(prev) = self.history.pop()
             && prev.exists()
         {
-            self.current_path = Some(prev.clone());
             self.load_track(prev, true);
             return;
         }
@@ -1072,7 +1079,10 @@ impl AIzbikApp {
                 }
                 AudioEvent::Ended(path) => {
                     if self.current_path.as_ref() == Some(&path) {
-                        self.play_next(true);
+                        let pos = self.audio.position_sec();
+                        if pos >= 1.0 || self.current_duration <= 5.0 {
+                            self.play_next(true);
+                        }
                     }
                 }
                 AudioEvent::Error(msg) => {
@@ -1956,7 +1966,8 @@ impl eframe::App for AIzbikApp {
 
         if self.config_dirty && self.last_save.elapsed() > Duration::from_secs(2) {
             self.cfg.last_position_sec = self.audio.position_sec();
-            library::save_config(&self.cfg);
+            let cfg_clone = self.cfg.clone();
+            thread::spawn(move || library::save_config(&cfg_clone));
             self.config_dirty = false;
             self.last_save = Instant::now();
         }
