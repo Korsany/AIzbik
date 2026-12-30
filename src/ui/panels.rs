@@ -72,6 +72,8 @@ pub struct PanelState<'a> {
     pub ym_tab_active: &'a mut bool,
     /// `None` = Моя волна, `Some(0)` = Мне нравится, `Some(i + 1)` = playlist[i]
     pub ym_section: &'a mut Option<usize>,
+    pub ym_wave_active: bool,
+    pub ym_wave_idx: Option<usize>,
 }
 
 #[derive(Default)]
@@ -114,7 +116,9 @@ pub struct PanelActions {
     pub ym_sync: bool,
     pub ym_logout: bool,
     pub ym_wave_more: bool,
+    pub ym_wave_start: bool,
     pub ym_play: Option<(crate::yandex::YmTrack, bool)>,
+    pub ym_toggle_like: Option<crate::yandex::YmTrack>,
     pub open_settings: bool,
 }
 
@@ -1871,6 +1875,14 @@ fn render_yandex_playlists(
             *st.ym_section = None;
         }
         if on_wave {
+            let start_lbl = if st.ym_wave_active {
+                "Волна играет"
+            } else {
+                "Запустить волну"
+            };
+            if pill_button(ui, start_lbl, st.ym_wave_active, pal).clicked() && !st.ym_wave_loading {
+                act.ym_wave_start = true;
+            }
             let more_lbl = if st.ym_wave_loading {
                 "Загружаю..."
             } else {
@@ -1935,41 +1947,75 @@ fn render_yandex_playlists(
                 };
                 let key = yt.key();
                 let is_loading = st.ym_resolving_key == Some(key.as_str());
-                let (rect, resp) =
-                    ui.allocate_exact_size(vec2(ui.available_width(), 46.0), Sense::click());
+                let is_wave_cur =
+                    on_wave && st.ym_wave_active && st.ym_wave_idx == Some(idx);
+                let is_liked = st.ym_cache.likes.iter().any(|l| l.id == yt.id);
+
+                let (row_rect, _) =
+                    ui.allocate_exact_size(vec2(ui.available_width(), 46.0), Sense::hover());
+                let like_rect = egui::Rect::from_center_size(
+                    pos2(row_rect.right() - 62.0, row_rect.center().y),
+                    vec2(30.0, 30.0),
+                );
+                let main_rect = egui::Rect::from_min_max(
+                    row_rect.min,
+                    pos2(like_rect.left() - 2.0, row_rect.max.y),
+                );
+                let resp = ui.interact(main_rect, ui.id().with(("ym_row", idx, &yt.id)), Sense::click());
+                let like_resp =
+                    ui.interact(like_rect, ui.id().with(("ym_like", idx, &yt.id)), Sense::click());
                 let hov_t = ui
                     .ctx()
-                    .animate_bool_responsive(resp.id.with("ymh"), resp.hovered());
-                if resp.hovered() {
+                    .animate_bool_responsive(resp.id.with("ymh"), resp.hovered() || like_resp.hovered());
+                if resp.hovered() || like_resp.hovered() {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                 }
                 ui.painter().rect_filled(
-                    rect,
+                    row_rect,
                     CornerRadius::same(11),
-                    if is_loading {
+                    if is_loading || is_wave_cur {
                         mix(pal.bg, pal.accent, 0.16)
                     } else {
                         mix(pal.bg, pal.text, 0.055 * hov_t)
                     },
                 );
-                let max_w = (rect.width() - 78.0).max(80.0);
+                let max_w = (main_rect.width() - 18.0).max(80.0);
                 crate::ui::widgets::paint_text_ellipsis(
                     ui.painter(),
-                    pos2(rect.left() + 12.0, rect.top() + 16.0),
+                    pos2(row_rect.left() + 12.0, row_rect.top() + 16.0),
                     Align2::LEFT_CENTER,
                     &yt.title,
                     font_med(13.0),
-                    if is_loading { pal.accent } else { pal.text },
+                    if is_loading || is_wave_cur {
+                        pal.accent
+                    } else {
+                        pal.text
+                    },
                     max_w,
                 );
                 crate::ui::widgets::paint_text_ellipsis(
                     ui.painter(),
-                    pos2(rect.left() + 12.0, rect.top() + 32.0),
+                    pos2(row_rect.left() + 12.0, row_rect.top() + 32.0),
                     Align2::LEFT_CENTER,
                     &yt.artist,
                     font_reg(11.5),
                     pal.text_2,
                     max_w,
+                );
+                if like_resp.hovered() {
+                    ui.painter()
+                        .circle_filled(like_rect.center(), 13.0, pal.pill_on);
+                }
+                draw_icon(
+                    ui.painter(),
+                    like_rect.center(),
+                    14.0,
+                    if is_liked {
+                        IconKind::HeartFilled
+                    } else {
+                        IconKind::Heart
+                    },
+                    if is_liked { pal.accent } else { pal.icon_dim },
                 );
                 let right_txt = if is_loading {
                     "Ищу...".to_string()
@@ -1977,13 +2023,15 @@ fn render_yandex_playlists(
                     format_time(yt.duration_sec as f64)
                 };
                 ui.painter().text(
-                    pos2(rect.right() - 12.0, rect.center().y),
+                    pos2(row_rect.right() - 12.0, row_rect.center().y),
                     Align2::RIGHT_CENTER,
                     right_txt,
                     font_mono(11.0),
                     if is_loading { pal.accent } else { pal.text_2 },
                 );
-                if resp.clicked() && !is_loading {
+                if like_resp.clicked() {
+                    act.ym_toggle_like = Some(yt.clone());
+                } else if resp.clicked() && !is_loading {
                     act.ym_play = Some((yt.clone(), on_wave));
                 }
                 ui.add_space(4.0);

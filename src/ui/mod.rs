@@ -76,6 +76,11 @@ enum BgResult {
         key: String,
         result: Result<Track, String>,
     },
+    YmLikeDone {
+        track: crate::yandex::YmTrack,
+        liked: bool,
+        result: Result<(), String>,
+    },
 }
 
 pub struct AIzbikApp {
@@ -147,6 +152,12 @@ pub struct AIzbikApp {
     ym_resolving_key: Option<String>,
     ym_tab_active: bool,
     ym_section: Option<usize>,
+    ym_wave_active: bool,
+    ym_wave_idx: Option<usize>,
+    ym_wave_skips: u8,
+    ym_pending_wave_start: bool,
+    ym_pending_show_player: bool,
+    ym_current_track: Option<crate::yandex::YmTrack>,
 
     toast: Option<(String, Instant)>,
     last_save: Instant,
@@ -251,6 +262,12 @@ impl AIzbikApp {
             ym_resolving_key: None,
             ym_tab_active: false,
             ym_section: None,
+            ym_wave_active: false,
+            ym_wave_idx: None,
+            ym_wave_skips: 0,
+            ym_pending_wave_start: false,
+            ym_pending_show_player: false,
+            ym_current_track: None,
             toast,
             last_save: Instant::now(),
             config_dirty: false,
@@ -355,17 +372,104 @@ impl AIzbikApp {
         });
     }
 
-    fn start_ym_play(&mut self, yt: crate::yandex::YmTrack, from_wave: bool) {
-        if from_wave
-            && let Some(token) = self.cfg.yandex_token.as_deref()
-        {
+    fn maybe_prefetch_wave(&mut self) {
+        let len = self.ym_cache.wave.len();
+        let cur = self.ym_wave_idx.unwrap_or(0);
+        if len == 0 || len.saturating_sub(cur) <= 4 {
+            self.start_ym_wave_more();
+        }
+    }
+
+    fn play_wave_at(&mut self, idx: usize, show_player: bool) {
+        let Some(yt) = self.ym_cache.wave.get(idx).cloned() else {
+            self.ym_wave_active = true;
+            self.ym_pending_wave_start = true;
+            self.start_ym_wave_more();
+            return;
+        };
+        self.ym_wave_active = true;
+        self.ym_wave_idx = Some(idx);
+        self.ym_pending_wave_start = false;
+        self.maybe_prefetch_wave();
+        self.start_ym_play(yt, true, show_player);
+    }
+
+    fn advance_wave(&mut self, natural_end: bool) {
+        if let (Some(token), Some(cur)) = (
+            self.cfg.yandex_token.as_deref(),
+            self.ym_current_track.as_ref(),
+        ) {
+            let kind = if natural_end { "trackFinished" } else { "skip" };
             crate::yandex::send_wave_feedback(
                 token,
                 self.ym_cache.wave_batch_id.as_deref(),
-                &yt.rotor_id(),
-                "trackStarted",
+                &cur.rotor_id(),
+                kind,
             );
         }
+        let next_idx = self.ym_wave_idx.map(|i| i + 1).unwrap_or(0);
+        self.play_wave_at(next_idx, false);
+    }
+
+    fn toggle_ym_like(&mut self, yt: crate::yandex::YmTrack) {
+        let Some(token) = self.cfg.yandex_token.clone() else {
+            self.show_toast("Сначала войди в Яндекс Музыку");
+            return;
+        };
+        let uid = self.ym_cache.user_id;
+        if uid <= 0 {
+            self.show_toast("Обнови аккаунт Яндекс Музыки");
+            return;
+        }
+        let already = self.ym_cache.likes.iter().any(|l| l.id == yt.id);
+        let new_liked = !already;
+        if new_liked {
+            self.ym_cache.likes.insert(0, yt.clone());
+        } else {
+            self.ym_cache.likes.retain(|l| l.id != yt.id);
+        }
+        crate::yandex::save_cache(&self.ym_cache);
+        if self.ym_wave_active {
+            crate::yandex::send_wave_feedback(
+                &token,
+                self.ym_cache.wave_batch_id.as_deref(),
+                &yt.rotor_id(),
+                if new_liked { "like" } else { "unlike" },
+            );
+        }
+        let rotor_id = yt.rotor_id();
+        let tx = self.bg_tx.clone();
+        thread::spawn(move || {
+            let result = crate::yandex::set_track_liked(&token, uid, &rotor_id, new_liked);
+            let _ = tx.send(BgResult::YmLikeDone {
+                track: yt,
+                liked: new_liked,
+                result,
+            });
+        });
+    }
+
+    fn start_ym_play(&mut self, yt: crate::yandex::YmTrack, from_wave: bool, show_player: bool) {
+        if from_wave {
+            if let Some(pos) = self.ym_cache.wave.iter().position(|w| w.id == yt.id) {
+                self.ym_wave_idx = Some(pos);
+            }
+            self.ym_wave_active = true;
+            self.maybe_prefetch_wave();
+            if let Some(token) = self.cfg.yandex_token.as_deref() {
+                crate::yandex::send_wave_feedback(
+                    token,
+                    self.ym_cache.wave_batch_id.as_deref(),
+                    &yt.rotor_id(),
+                    "trackStarted",
+                );
+            }
+        } else {
+            self.ym_wave_active = false;
+            self.ym_pending_wave_start = false;
+        }
+        self.ym_current_track = Some(yt.clone());
+        self.ym_pending_show_player = show_player;
 
         // Fast path: already downloaded locally
         let yt_title = yt.title.trim().to_lowercase();
@@ -381,8 +485,11 @@ impl AIzbikApp {
             })
             .map(|t| t.path.clone())
         {
+            self.ym_wave_skips = 0;
             self.load_track(found, true);
-            self.view = AppView::Player;
+            if show_player {
+                self.view = AppView::Player;
+            }
             return;
         }
 
@@ -758,9 +865,6 @@ impl AIzbikApp {
     }
 
     fn play_next(&mut self, auto_advance: bool) {
-        if self.queue.is_empty() {
-            return;
-        }
         if auto_advance
             && self.cfg.repeat == RepeatMode::One
             && self.current_path.is_some()
@@ -768,6 +872,13 @@ impl AIzbikApp {
             self.audio.send(AudioCmd::Seek(0.0));
             self.audio.send(AudioCmd::Play);
             self.media_keys.set_playback(true, true, 0.0);
+            return;
+        }
+        if self.ym_wave_active {
+            self.advance_wave(auto_advance);
+            return;
+        }
+        if self.queue.is_empty() {
             return;
         }
 
@@ -829,12 +940,23 @@ impl AIzbikApp {
     }
 
     fn toggle_favorite(&mut self, path: &Path) {
-        if let Some(pos) = self.cfg.favorites.iter().position(|p| p == path) {
+        let added = if let Some(pos) = self.cfg.favorites.iter().position(|p| p == path) {
             self.cfg.favorites.remove(pos);
             self.show_toast("Убрано из Избранного");
+            false
         } else {
             self.cfg.favorites.push(path.to_path_buf());
             self.show_toast("Добавлено в Избранное");
+            true
+        };
+        if self.current_path.as_deref() == Some(path)
+            && self.cfg.yandex_token.is_some()
+            && let Some(ym) = self.ym_current_track.clone()
+        {
+            let already_ym = self.ym_cache.likes.iter().any(|l| l.id == ym.id);
+            if added != already_ym {
+                self.toggle_ym_like(ym);
+            }
         }
         self.config_dirty = true;
         if self.only_favorites {
@@ -1151,9 +1273,19 @@ impl AIzbikApp {
                                 }
                             }
                             crate::yandex::save_cache(&self.ym_cache);
-                            self.show_toast(format!("Моя волна: +{added} тр."));
+                            if self.ym_pending_wave_start && added > 0 {
+                                let idx = self.ym_wave_idx.map(|i| i + 1).unwrap_or(0);
+                                let clamped = idx.min(self.ym_cache.wave.len().saturating_sub(1));
+                                self.play_wave_at(clamped, self.ym_pending_show_player);
+                            } else {
+                                self.ym_pending_wave_start = false;
+                                if added > 0 {
+                                    self.show_toast(format!("Моя волна: +{added} тр."));
+                                }
+                            }
                         }
                         Err(err) => {
+                            self.ym_pending_wave_start = false;
                             self.ym_error = Some(err.clone());
                             self.show_toast(err);
                         }
@@ -1165,6 +1297,7 @@ impl AIzbikApp {
                     }
                     match result {
                         Ok(track) => {
+                            self.ym_wave_skips = 0;
                             let path = track.path.clone();
                             if let Some(existing) = self.library.iter_mut().find(|t| t.path == path)
                             {
@@ -1176,13 +1309,45 @@ impl AIzbikApp {
                             let lib_clone = self.library.clone();
                             thread::spawn(move || library::save_library_cache(&lib_clone));
                             self.load_track(path, true);
-                            self.view = AppView::Player;
+                            if self.ym_pending_show_player {
+                                self.view = AppView::Player;
+                            }
                         }
                         Err(err) => {
                             self.show_toast(err);
+                            if self.ym_wave_active && self.ym_wave_skips < 4 {
+                                self.ym_wave_skips += 1;
+                                self.advance_wave(false);
+                            } else {
+                                self.ym_wave_skips = 0;
+                            }
                         }
                     }
                 }
+                BgResult::YmLikeDone {
+                    track,
+                    liked,
+                    result,
+                } => match result {
+                    Ok(()) => {
+                        let msg = if liked {
+                            "Лайк сохранён в Яндексе"
+                        } else {
+                            "Убрано из Яндекс Музыки"
+                        };
+                        self.show_toast(msg);
+                    }
+                    Err(err) => {
+                        // Rollback optimistic change
+                        if liked {
+                            self.ym_cache.likes.retain(|l| l.id != track.id);
+                        } else if !self.ym_cache.likes.iter().any(|l| l.id == track.id) {
+                            self.ym_cache.likes.insert(0, track);
+                        }
+                        crate::yandex::save_cache(&self.ym_cache);
+                        self.show_toast(err);
+                    }
+                },
             }
         }
 
@@ -1383,6 +1548,8 @@ impl AIzbikApp {
             self.play_next(false);
         }
         if let Some(p) = a.play_track {
+            self.ym_wave_active = false;
+            self.ym_current_track = None;
             self.load_track(p, true);
             self.view = AppView::Player;
         }
@@ -1390,6 +1557,8 @@ impl AIzbikApp {
             self.start_sc_search(q);
         }
         if let Some(sc) = a.sc_play {
+            self.ym_wave_active = false;
+            self.ym_current_track = None;
             let id = sc.id;
             self.sc_loading_id = Some(id);
             let tx = self.bg_tx.clone();
@@ -1399,6 +1568,8 @@ impl AIzbikApp {
             });
         }
         if a.play_favorites && !self.cfg.favorites.is_empty() {
+            self.ym_wave_active = false;
+            self.ym_current_track = None;
             self.queue = self.cfg.favorites.clone();
             let first = self.queue[0].clone();
             self.load_track(first, true);
@@ -1407,6 +1578,8 @@ impl AIzbikApp {
         if let Some(idx) = a.play_from_queue
             && let Some(p) = self.queue.get(idx).cloned()
         {
+            self.ym_wave_active = false;
+            self.ym_current_track = None;
             self.load_track(p, true);
         }
         if let Some(idx) = a.remove_from_queue
@@ -1505,6 +1678,8 @@ impl AIzbikApp {
             && let Some(pl) = self.cfg.playlists.get(idx)
             && !pl.tracks.is_empty()
         {
+            self.ym_wave_active = false;
+            self.ym_current_track = None;
             self.queue = pl.tracks.clone();
             let first = self.queue[0].clone();
             self.load_track(first, true);
@@ -1534,6 +1709,8 @@ impl AIzbikApp {
             self.show_toast("Вышли из VK");
         }
         if let Some(vt) = a.vk_play {
+            self.ym_wave_active = false;
+            self.ym_current_track = None;
             self.start_vk_play(vt);
         }
         if let Some(raw) = a.ym_connect {
@@ -1550,6 +1727,9 @@ impl AIzbikApp {
             self.ym_cache = crate::yandex::YmCache::default();
             self.ym_error = None;
             self.ym_section = None;
+            self.ym_wave_active = false;
+            self.ym_wave_idx = None;
+            self.ym_current_track = None;
             crate::yandex::clear_cache();
             self.config_dirty = true;
             self.show_toast("Вышли из Яндекс Музыки");
@@ -1557,8 +1737,19 @@ impl AIzbikApp {
         if a.ym_wave_more {
             self.start_ym_wave_more();
         }
+        if a.ym_wave_start {
+            let idx = if self.ym_wave_active {
+                self.ym_wave_idx.unwrap_or(0)
+            } else {
+                0
+            };
+            self.play_wave_at(idx, true);
+        }
         if let Some((yt, from_wave)) = a.ym_play {
-            self.start_ym_play(yt, from_wave);
+            self.start_ym_play(yt, from_wave, true);
+        }
+        if let Some(yt) = a.ym_toggle_like {
+            self.toggle_ym_like(yt);
         }
         if a.open_settings {
             self.view = AppView::Settings;
@@ -1895,6 +2086,8 @@ impl eframe::App for AIzbikApp {
                         ym_resolving_key: self.ym_resolving_key.as_deref(),
                         ym_tab_active: &mut self.ym_tab_active,
                         ym_section: &mut self.ym_section,
+                        ym_wave_active: self.ym_wave_active,
+                        ym_wave_idx: self.ym_wave_idx,
                     };
                     panel_act = Some(render_subview(ui, &pal, &mut state));
                     if self.search_query != prev_search {

@@ -395,6 +395,16 @@ pub fn send_wave_feedback(token: &str, batch_id: Option<&str>, rotor_track_id: &
     });
 }
 
+/// Adds or removes a track from «Мне нравится» directly on Yandex Music servers.
+pub fn set_track_liked(token: &str, uid: i64, rotor_track_id: &str, liked: bool) -> Result<(), String> {
+    let ag = agent();
+    let action = if liked { "add-multiple" } else { "remove" };
+    let url = format!("{YM_API_BASE}/users/{uid}/likes/tracks/{action}");
+    let form = format!("track-ids={rotor_track_id}");
+    let _ = post_form_json(&ag, &url, token, &form)?;
+    Ok(())
+}
+
 /// Validates Yandex OAuth token and fetches «Мне нравится», playlists, and initial «Моя волна».
 pub fn sync_account(token: &str) -> Result<YmCache, String> {
     let ag = agent();
