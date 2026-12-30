@@ -363,11 +363,19 @@ impl AIzbikApp {
             return;
         };
         let last_id = self.ym_cache.wave.last().map(|t| t.rotor_id());
+        let seen_ids: std::collections::HashSet<String> =
+            self.ym_cache.wave.iter().map(|t| t.id.clone()).collect();
         self.ym_wave_loading = true;
         self.ym_error = None;
         let tx = self.bg_tx.clone();
         thread::spawn(move || {
-            let result = crate::yandex::fetch_wave(&token, last_id.as_deref());
+            let mut result = crate::yandex::fetch_wave(&token, last_id.as_deref());
+            if let Ok((_, ref tracks)) = result {
+                let fresh_count = tracks.iter().filter(|t| !seen_ids.contains(&t.id)).count();
+                if fresh_count == 0 && last_id.is_some() {
+                    result = crate::yandex::fetch_wave(&token, None);
+                }
+            }
             let _ = tx.send(BgResult::YmWaveLoaded { result });
         });
     }
@@ -980,6 +988,7 @@ impl AIzbikApp {
     }
 
     fn poll_events(&mut self, ctx: &egui::Context) {
+        self.audio.check_and_recover_stream();
         while let Ok(ev) = self.audio.event_rx.try_recv() {
             match ev {
                 AudioEvent::Loaded {
@@ -1281,6 +1290,8 @@ impl AIzbikApp {
                                 self.ym_pending_wave_start = false;
                                 if added > 0 {
                                     self.show_toast(format!("Моя волна: +{added} тр."));
+                                } else {
+                                    self.show_toast("Новых треков пока нет — попробуй ещё раз");
                                 }
                             }
                         }

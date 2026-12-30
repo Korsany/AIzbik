@@ -177,6 +177,7 @@ struct SharedState {
     duration_bits: AtomicU64,
     level_bits: AtomicU32,
     finished_gen: AtomicU64,
+    stream_error: AtomicBool,
 }
 
 impl SharedState {
@@ -193,6 +194,7 @@ impl SharedState {
             duration_bits: AtomicU64::new(0.0f64.to_bits()),
             level_bits: AtomicU32::new(0.0f32.to_bits()),
             finished_gen: AtomicU64::new(u64::MAX),
+            stream_error: AtomicBool::new(false),
         }
     }
 
@@ -218,6 +220,7 @@ pub struct AudioEngine {
     pub event_rx: Receiver<AudioEvent>,
     shared: Arc<SharedState>,
     _stream: Option<Stream>,
+    last_recover: std::time::Instant,
 }
 
 impl AudioEngine {
@@ -238,10 +241,28 @@ impl AudioEngine {
             event_rx,
             shared,
             _stream: stream,
+            last_recover: std::time::Instant::now(),
         }
     }
 
+    /// Rebuilds the OS audio output stream if it errored or disconnected (common on Android after calls/background/BT).
+    pub fn check_and_recover_stream(&mut self) {
+        let need = self.shared.stream_error.load(Ordering::Acquire)
+            || (self._stream.is_none() && self.shared.playing.load(Ordering::Relaxed));
+        if !need || self.last_recover.elapsed() < Duration::from_millis(1200) {
+            return;
+        }
+        self.last_recover = std::time::Instant::now();
+        self.shared.stream_error.store(false, Ordering::Release);
+        self._stream = None;
+        let (dummy_tx, _) = unbounded();
+        self._stream = build_output_stream(Arc::clone(&self.shared), dummy_tx);
+    }
+
     pub fn send(&self, cmd: AudioCmd) {
+        if matches!(cmd, AudioCmd::Play | AudioCmd::Load { .. }) && self._stream.is_none() {
+            self.shared.stream_error.store(true, Ordering::Release);
+        }
         let _ = self.cmd_tx.send(cmd);
     }
 
@@ -276,6 +297,7 @@ fn build_output_stream(shared: Arc<SharedState>, _event_tx: Sender<AudioEvent>) 
     let mut smooth_vol = shared.volume();
     let mut last_gen = 0u64;
 
+    let err_shared = Arc::clone(&shared);
     let mut render = move |out: &mut [f32]| {
         if shared.eq_dirty.swap(false, Ordering::AcqRel)
             && let Ok(settings) = shared.eq.lock()
@@ -405,8 +427,9 @@ fn build_output_stream(shared: Arc<SharedState>, _event_tx: Sender<AudioEvent>) 
             .store(next_lv.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
     };
 
-    let err_fn = |err| {
+    let err_fn = move |err| {
         eprintln!("AIzbik audio output error: {err}");
+        err_shared.stream_error.store(true, Ordering::Release);
     };
 
     let stream = match supported.sample_format() {
